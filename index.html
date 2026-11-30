@@ -6770,6 +6770,28 @@ body.panchanga-mode .calendar-cell:not(.empty) .cell-eisen-mini {
 #pjRescheduleModalOverlay.active #pjRescheduleModal{transform:scale(1)!important;}
 .pj-reschedule-preset-btn{padding:8px 10px;border-radius:6px;border:1px solid var(--border,#d1d5db);background:var(--surface-2,#f9fafb);color:var(--text,#374151);font-size:12px;font-weight:600;cursor:pointer;text-align:center;transition:all .15s ease;}
 .pj-reschedule-preset-btn:hover{background:var(--accent-light,#eef2ff);border-color:var(--accent,#6366f1);color:var(--accent,#6366f1);}
+
+/* Step 6kk: Bulk Learning Deck Change Styles */
+.learning-bulk-deck-btn {
+    color: var(--week-accent, #7c5cf0);
+    border-color: rgba(124, 92, 240, 0.32);
+    background: var(--week-tint, rgba(124, 92, 240, 0.08));
+}
+.learning-bulk-deck-btn:hover {
+    background: var(--week-tint-strong, rgba(124, 92, 240, 0.18));
+    color: var(--week-accent, #7c5cf0);
+    border-color: var(--week-accent, #7c5cf0);
+}
+.deck-picker-item.partial {
+    background: rgba(124, 92, 240, 0.06);
+    color: var(--week-accent, #7c5cf0);
+}
+.deck-picker-partial {
+    font-size: 0.65rem;
+    color: var(--week-accent, #7c5cf0);
+    opacity: 0.72;
+    flex-shrink: 0;
+}
 </style>
 </head>
 <body>
@@ -10778,6 +10800,7 @@ function renderHabitMiniCalendar() {
             learningsToolbarActions.innerHTML=`
                 <button class="task-toolbar-btn" data-lt="bulk-select-all" title="${allSelected?'Deselect all learnings':'Select all learnings'}">${allSelected?'&#9744; Deselect All':'&#9745; Select All'}</button>
                 <button class="task-toolbar-btn success" data-lt="bulk-done">✓ Done</button>
+                <button type="button" class="task-toolbar-btn learning-bulk-deck-btn" data-lt="bulk-deck" title="Change deck for all selected learnings">&#128218; Deck &#9662;</button>
                 <div class="task-defer-group">${getDeferMultiplierSelectHtml('learningBulkDeferMult', typeof currentLearningDeferMult !== 'undefined' ? currentLearningDeferMult : 1)}<button class="task-defer-btn neg" data-lt="bulk-defer" data-days="-7">−1w</button>
                     <button class="task-defer-btn neg" data-lt="bulk-defer" data-days="-1">−1d</button>
                     <button class="task-defer-btn" data-lt="bulk-defer" data-days="1">+1d</button>
@@ -10827,6 +10850,7 @@ function renderHabitMiniCalendar() {
             `:''}
             <button class="task-toolbar-btn" data-lt="edit">&#9998; Edit</button>
             ${!l.completed?`<button class="task-toolbar-btn success" data-lt="done">&#10003; Done</button>`:''}
+            <button type="button" class="task-toolbar-btn learning-bulk-deck-btn" data-lt="bulk-deck" title="Change deck${(l.deck&&String(l.deck).trim())?' (Current: '+escapeHtml(String(l.deck).trim())+')':''}">&#128218; Deck &#9662;</button>
             <button class="task-toolbar-btn danger" data-lt="delete">&#128465; Delete</button>
                     <button class="task-toolbar-btn" data-lt="bulk-clear">✕ Clear</button>` + durBadgeHtml + `
         `;
@@ -21244,6 +21268,7 @@ window.moveWtbBatchBlock = moveWtbBatchBlock;
             const keys=Array.from(selectedLearningKeys);
 
             if(kind==='bulk-select-all'){selectAllLearnings();return}
+            if(kind==='bulk-deck'){e.stopPropagation();if(typeof openBulkDeckPickerMenu==='function')openBulkDeckPickerMenu(btn);return}
             if(kind==='bulk-done'){
                 if(!confirm(`Mark ${keys.length} learning(s) as done?`))return;
                 const ops=keys.slice();
@@ -23082,14 +23107,48 @@ function renderPanchangaDetailHTML(ds) {
 }
 
         // ============================================================
-    // Step 6ff: Learning Card Deck Switcher Engine
+    // Step 6ff + Step 6kk: Learning Card & Bulk Deck Switcher Engine
     // ============================================================
     let activeDeckSwitchTarget = null;
+    let deckPickerOpenedAt = 0;
 
     function closeDeckPickerMenu(){
         const menu = document.getElementById('learningDeckPickerMenu');
         if(menu) menu.style.display = 'none';
         activeDeckSwitchTarget = null;
+    }
+
+    function resolveSelectedLearningTargets(rawKeys){
+        const list = [];
+        const seen = new Set();
+        (rawKeys || []).forEach(k => {
+            if(typeof k !== 'string') return;
+            const idx = k.lastIndexOf('|');
+            if(idx === -1) return;
+            const id = k.slice(0, idx);
+            const sourceDate = k.slice(idx + 1);
+            if(!id || seen.has(id)) return;
+            let actualDate = sourceDate;
+            let learning = null;
+            if(actualDate && typeof getData === 'function'){
+                const d = getData(actualDate);
+                if(d && Array.isArray(d.learnings)){
+                    learning = d.learnings.find(x => x.id === id) || null;
+                }
+            }
+            if(!learning && typeof findLearningById === 'function'){
+                const found = findLearningById(id);
+                if(found){
+                    actualDate = found.dateStr;
+                    learning = found.learning;
+                }
+            }
+            if(learning && actualDate){
+                seen.add(id);
+                list.push({ id, sourceDate: actualDate, learning });
+            }
+        });
+        return list;
     }
 
     function switchLearningDeck(learningId, sourceDate, newDeckName){
@@ -23141,6 +23200,128 @@ function renderPanchangaDetailHTML(ds) {
         if(em && em.classList.contains('active') && typeof renderEisen === 'function'){
             renderEisen();
         }
+    }
+
+    function switchMultipleLearningDecks(targetsInput, newDeckName){
+        const rawList = Array.isArray(targetsInput) ? targetsInput : [];
+        let resolved = [];
+        if(rawList.length > 0 && typeof rawList[0] === 'string'){
+            resolved = resolveSelectedLearningTargets(rawList);
+        } else {
+            const seen = new Set();
+            rawList.forEach(item => {
+                if(!item || !item.id || seen.has(item.id)) return;
+                let actualDate = item.sourceDate || '';
+                let learning = null;
+                if(actualDate && typeof getData === 'function'){
+                    const d = getData(actualDate);
+                    if(d && Array.isArray(d.learnings)){
+                        learning = d.learnings.find(x => x.id === item.id) || null;
+                    }
+                }
+                if(!learning && typeof findLearningById === 'function'){
+                    const found = findLearningById(item.id);
+                    if(found){
+                        actualDate = found.dateStr;
+                        learning = found.learning;
+                    }
+                }
+                if(learning && actualDate){
+                    seen.add(item.id);
+                    resolved.push({ id: item.id, sourceDate: actualDate, learning });
+                }
+            });
+        }
+
+        const sanitized = (newDeckName && typeof newDeckName === 'string') ? newDeckName.trim() : '';
+        if(resolved.length === 0){
+            closeDeckPickerMenu();
+            return 0;
+        }
+
+        const updatesByDate = new Map();
+        resolved.forEach(t => {
+            const curDeck = (t.learning.deck && String(t.learning.deck).trim()) || '';
+            if(curDeck === sanitized) return;
+            if(!updatesByDate.has(t.sourceDate)) updatesByDate.set(t.sourceDate, []);
+            updatesByDate.get(t.sourceDate).push({ id: t.id, curDeck });
+        });
+
+        if(sanitized){
+            if(typeof registerDeck === 'function') registerDeck(sanitized);
+            if(typeof recordDeckUsage === 'function') recordDeckUsage(sanitized);
+        }
+
+        if(updatesByDate.size === 0){
+            closeDeckPickerMenu();
+            if(typeof clearLearningSelections === 'function') clearLearningSelections();
+            if(typeof showToast === 'function'){
+                showToast(sanitized ? `Deck is already "${sanitized}"` : 'Selected learnings already have no deck');
+            }
+            return 0;
+        }
+
+        let updatedCount = 0;
+        pushUndo(`Change Deck (${resolved.length})`);
+
+        updatesByDate.forEach((items, ds) => {
+            const data = getData(ds);
+            if(!data || !Array.isArray(data.learnings)) return;
+            let dateChanged = false;
+            items.forEach(it => {
+                const idx = data.learnings.findIndex(l => l.id === it.id);
+                if(idx === -1) return;
+                const prev = data.learnings[idx];
+                const curD = (prev.deck && String(prev.deck).trim()) || '';
+                const nextObj = { ...prev, deck: sanitized, id: it.id };
+                if(curD.toLowerCase() !== sanitized.toLowerCase()){
+                    nextObj.prevDeck = curD;
+                }
+                data.learnings[idx] = nextObj;
+                dateChanged = true;
+                updatedCount++;
+            });
+            if(dateChanged){
+                saveData(ds, data);
+            }
+        });
+
+        closeDeckPickerMenu();
+        if(typeof clearLearningSelections === 'function'){
+            clearLearningSelections();
+        } else if(typeof selectedLearningKeys !== 'undefined'){
+            selectedLearningKeys.clear();
+        }
+
+        if(updatedCount > 0){
+            renderLearningsSection();
+            renderCalendar();
+            if(typeof selectedDateStr !== 'undefined' && selectedDateStr && typeof refreshDetailAfterLearningChange === 'function'){
+                refreshDetailAfterLearningChange(selectedDateStr);
+            } else if(updatesByDate.size > 0 && typeof refreshDetailAfterLearningChange === 'function'){
+                refreshDetailAfterLearningChange(Array.from(updatesByDate.keys())[0]);
+            }
+            const em = document.getElementById('eisenOverlay');
+            if(em && em.classList.contains('active') && typeof renderEisen === 'function'){
+                renderEisen();
+            }
+            if(typeof showSaved === 'function') showSaved();
+            if(typeof scheduleCloudPush === 'function') scheduleCloudPush(100);
+            if(typeof showToast === 'function'){
+                if(sanitized){
+                    showToast(`\uD83D\uDCDA Changed deck to "${sanitized}" for ${updatedCount} learning${updatedCount === 1 ? '' : 's'}`);
+                } else {
+                    showToast(`\uD83D\uDCDA Removed deck from ${updatedCount} learning${updatedCount === 1 ? '' : 's'}`);
+                }
+            }
+        }
+        return updatedCount;
+    }
+
+    function openBulkDeckPickerMenu(btnEl){
+        const keys = Array.from((typeof selectedLearningKeys !== 'undefined' && selectedLearningKeys) ? selectedLearningKeys : []);
+        if(keys.length === 0) return;
+        openDeckPickerMenu(btnEl, null, null, keys);
     }
 
     function deleteDeck(deckName){
@@ -23196,33 +23377,56 @@ function renderPanchangaDetailHTML(ds) {
         }
     }
 
-    function openDeckPickerMenu(btnEl, learningId, sourceDate){
+    function openDeckPickerMenu(btnEl, learningId, sourceDate, bulkKeys){
         const menu = document.getElementById('learningDeckPickerMenu');
         const list = document.getElementById('deckPickerList');
         if(!menu || !list || !btnEl) return;
+        if(!menu.dataset.eventsBound && typeof initDeckPickerMenuEvents === 'function') initDeckPickerMenuEvents();
 
-        const sDate = sourceDate || (typeof selectedDateStr !== 'undefined' ? selectedDateStr : '');
-        activeDeckSwitchTarget = { id: learningId, sourceDate: sDate };
+        // Toggle if clicking the currently open anchor button
+        if(menu.style.display !== 'none' && activeDeckSwitchTarget && activeDeckSwitchTarget.triggerEl === btnEl){
+            closeDeckPickerMenu();
+            return;
+        }
 
-        // Find current deck and prevDeck of this learning
-        let curDeck = '';
-        let prevDeck = null;
-        const data = (typeof getData === 'function' && sDate) ? getData(sDate) : null;
-        if(data && Array.isArray(data.learnings)){
-            const l = data.learnings.find(x => x.id === learningId);
-            if(l){
-                if(l.deck) curDeck = String(l.deck).trim();
-                if(l.prevDeck !== undefined && l.prevDeck !== null) prevDeck = String(l.prevDeck).trim();
+        const isBulk = Array.isArray(bulkKeys) && bulkKeys.length > 0;
+        let targets = [];
+        let sDate = sourceDate || (typeof selectedDateStr !== 'undefined' ? selectedDateStr : '');
+
+        if(isBulk){
+            targets = resolveSelectedLearningTargets(bulkKeys);
+            if(targets.length === 0) return;
+            activeDeckSwitchTarget = { mode: 'bulk', targets, sourceDate: sDate, triggerEl: btnEl };
+        } else {
+            let curLearning = null;
+            const data = (typeof getData === 'function' && sDate) ? getData(sDate) : null;
+            if(data && Array.isArray(data.learnings)){
+                curLearning = data.learnings.find(x => x.id === learningId) || null;
             }
-        } else if(typeof findLearningById === 'function'){
-            const found = findLearningById(learningId);
-            if(found && found.learning){
-                if(found.learning.deck) curDeck = String(found.learning.deck).trim();
-                if(found.learning.prevDeck !== undefined && found.learning.prevDeck !== null) prevDeck = String(found.learning.prevDeck).trim();
-                if(!activeDeckSwitchTarget.sourceDate && found.dateStr){
-                    activeDeckSwitchTarget.sourceDate = found.dateStr;
+            if(!curLearning && typeof findLearningById === 'function'){
+                const found = findLearningById(learningId);
+                if(found && found.learning){
+                    curLearning = found.learning;
+                    if(!sDate && found.dateStr) sDate = found.dateStr;
                 }
             }
+            targets = curLearning ? [{ id: learningId, sourceDate: sDate, learning: curLearning }] : [{ id: learningId, sourceDate: sDate, learning: {} }];
+            activeDeckSwitchTarget = { mode: 'single', id: learningId, sourceDate: sDate, targets, triggerEl: btnEl };
+        }
+
+        const hdrEl = menu.querySelector('.deck-picker-header');
+        if(hdrEl){
+            hdrEl.textContent = (isBulk && targets.length > 1) ? `Change Deck (${targets.length} selected)` : 'Switch Deck';
+        }
+
+        const curDecks = targets.map(t => (t.learning && t.learning.deck) ? String(t.learning.deck).trim() : '');
+        const commonCurDeck = (curDecks.length > 0 && curDecks.every(d => d.toLowerCase() === curDecks[0].toLowerCase())) ? curDecks[0] : null;
+        const presentDecksLower = new Set(curDecks.filter(Boolean).map(d => d.toLowerCase()));
+
+        const prevDecks = targets.map(t => (t.learning && t.learning.prevDeck !== undefined && t.learning.prevDeck !== null) ? String(t.learning.prevDeck).trim() : null);
+        let commonPrevDeck = null;
+        if(prevDecks.length > 0 && prevDecks.every((p, idx) => p !== null && p.toLowerCase() !== curDecks[idx].toLowerCase()) && prevDecks.every(p => p.toLowerCase() === prevDecks[0].toLowerCase())){
+            commonPrevDeck = prevDecks[0];
         }
 
         // Get all decks in storage
@@ -23237,10 +23441,17 @@ function renderPanchangaDetailHTML(ds) {
             return a.localeCompare(b);
         });
 
-        // Count learnings due for that date per deck
-        const dayLearnings = (typeof getData === 'function' && sDate) ? ((getData(sDate) && getData(sDate).learnings) || []) : [];
+        // Count learnings due for that date / current day view per deck
+        let countLearnings = [];
+        if(!isBulk && sDate && typeof getData === 'function'){
+            countLearnings = (getData(sDate) && getData(sDate).learnings) || [];
+        } else if(typeof selectionMode !== 'undefined' && selectionMode === 'daily' && typeof selectedDateStr !== 'undefined' && selectedDateStr && typeof getLearningsDueForDate === 'function'){
+            countLearnings = getLearningsDueForDate(selectedDateStr) || [];
+        } else if(sDate && typeof getData === 'function'){
+            countLearnings = (getData(sDate) && getData(sDate).learnings) || [];
+        }
         const dayDeckCounts = {};
-        dayLearnings.forEach(l => {
+        countLearnings.forEach(l => {
             const d = (l && l.deck && String(l.deck).trim()) || '';
             if(d){
                 const match = allDecks.find(x => x.toLowerCase() === d.toLowerCase()) || d;
@@ -23249,23 +23460,26 @@ function renderPanchangaDetailHTML(ds) {
         });
 
         let html = '';
-        if(prevDeck !== null && prevDeck.toLowerCase() !== curDeck.toLowerCase()){
+        if(commonPrevDeck !== null){
             html += `<div class="deck-picker-revert-row">` +
-                    `<button type="button" class="deck-picker-revert-btn" data-revert-deck="${escapeHtml(prevDeck)}" title="Switch back to previous deck: ${escapeHtml(prevDeck || 'No deck')}">` +
-                    `<span style="margin-right:4px;">&#8592;</span> <span>Switch back to <strong>${escapeHtml(prevDeck || 'No deck')}</strong></span>` +
+                    `<button type="button" class="deck-picker-revert-btn" data-revert-deck="${escapeHtml(commonPrevDeck)}" title="Switch back to previous deck: ${escapeHtml(commonPrevDeck || 'No deck')}">` +
+                    `<span style="margin-right:4px;">&#8592;</span> <span>Switch ${isBulk && targets.length > 1 ? 'all ' : ''}back to <strong>${escapeHtml(commonPrevDeck || 'No deck')}</strong></span>` +
                     `</button>` +
                     `</div><div class="deck-picker-divider"></div>`;
         }
         if(sortedDecksForMenu.length === 0){
-            html = '<div class="deck-picker-empty">No decks created yet</div>';
+            html += '<div class="deck-picker-empty">No decks created yet</div>';
         } else {
             sortedDecksForMenu.forEach(d => {
-                const isCur = (d.toLowerCase() === curDeck.toLowerCase());
+                const isAllCur = (commonCurDeck !== null && d.toLowerCase() === commonCurDeck.toLowerCase());
+                const isSomeCur = !isAllCur && presentDecksLower.has(d.toLowerCase());
                 const cnt = dayDeckCounts[d] || 0;
+                const rowTitle = isBulk ? `Assign ${targets.length} selected learning${targets.length === 1 ? '' : 's'} to ${d}` : `Switch to ${d} (${cnt} today)`;
+                const markHtml = isAllCur ? '<span class="deck-picker-check">&#10003;</span>' : (isSomeCur ? '<span class="deck-picker-partial" title="Assigned to some selected learnings">&#9679;</span>' : '');
                 html += `<div class="deck-picker-item-row">` +
-                        `<button type="button" class="deck-picker-item${isCur ? ' active' : ''}" data-deck="${escapeHtml(d)}" title="Switch to ${escapeHtml(d)} (${cnt} today)">` +
+                        `<button type="button" class="deck-picker-item${isAllCur ? ' active' : (isSomeCur ? ' partial' : '')}" data-deck="${escapeHtml(d)}" title="${escapeHtml(rowTitle)}">` +
                         `<span class="deck-picker-item-name">&#128218; ${escapeHtml(d)} <span class="deck-picker-count">(${cnt})</span></span>` +
-                        `${isCur ? '<span class="deck-picker-check">&#10003;</span>' : ''}` +
+                        `${markHtml}` +
                         `</button>` +
                         `<button type="button" class="deck-picker-del-btn" data-delete-deck="${escapeHtml(d)}" title="Delete deck &quot;${escapeHtml(d)}&quot;">&#128465;</button>` +
                         `</div>`;
@@ -23294,11 +23508,22 @@ function renderPanchangaDetailHTML(ds) {
         menu.style.top = Math.round(top) + 'px';
         menu.style.left = Math.round(left) + 'px';
         menu.style.visibility = 'visible';
+        deckPickerOpenedAt = Date.now();
     }
 
     function initDeckPickerMenuEvents(){
         const menu = document.getElementById('learningDeckPickerMenu');
-        if(!menu) return;
+        if(!menu || menu.dataset.eventsBound) return;
+        menu.dataset.eventsBound = '1';
+
+        function applyDeckToActiveTarget(deckName){
+            if(!activeDeckSwitchTarget) return;
+            if(activeDeckSwitchTarget.mode === 'bulk' && Array.isArray(activeDeckSwitchTarget.targets)){
+                switchMultipleLearningDecks(activeDeckSwitchTarget.targets, deckName);
+            } else if(activeDeckSwitchTarget.id){
+                switchLearningDeck(activeDeckSwitchTarget.id, activeDeckSwitchTarget.sourceDate, deckName);
+            }
+        }
 
         menu.addEventListener('click', (e) => {
             const delBtn = (e.target && typeof e.target.closest === 'function') ? e.target.closest('.deck-picker-del-btn') : null;
@@ -23313,18 +23538,14 @@ function renderPanchangaDetailHTML(ds) {
             const revBtn = (e.target && typeof e.target.closest === 'function') ? e.target.closest('.deck-picker-revert-btn') : null;
             if(revBtn){
                 const d = revBtn.dataset.revertDeck || '';
-                if(activeDeckSwitchTarget && activeDeckSwitchTarget.id){
-                    switchLearningDeck(activeDeckSwitchTarget.id, activeDeckSwitchTarget.sourceDate, d);
-                }
+                applyDeckToActiveTarget(d);
                 return;
             }
 
             const item = (e.target && typeof e.target.closest === 'function') ? e.target.closest('.deck-picker-item') : null;
             if(item){
                 const d = item.dataset.deck;
-                if(activeDeckSwitchTarget && activeDeckSwitchTarget.id){
-                    switchLearningDeck(activeDeckSwitchTarget.id, activeDeckSwitchTarget.sourceDate, d);
-                }
+                applyDeckToActiveTarget(d);
                 return;
             }
 
@@ -23335,8 +23556,8 @@ function renderPanchangaDetailHTML(ds) {
                     const dName = entered.trim();
                     if(typeof registerDeck === 'function') registerDeck(dName);
                     if(typeof recordDeckUsage === 'function') recordDeckUsage(dName);
-                    if(activeDeckSwitchTarget && activeDeckSwitchTarget.id){
-                        switchLearningDeck(activeDeckSwitchTarget.id, activeDeckSwitchTarget.sourceDate, dName);
+                    if(activeDeckSwitchTarget){
+                        applyDeckToActiveTarget(dName);
                     } else {
                         closeDeckPickerMenu();
                         renderLearningsSection();
@@ -23347,9 +23568,7 @@ function renderPanchangaDetailHTML(ds) {
 
             const removeBtn = (e.target && typeof e.target.closest === 'function') ? e.target.closest('#btnDeckPickerRemove') : null;
             if(removeBtn){
-                if(activeDeckSwitchTarget && activeDeckSwitchTarget.id){
-                    switchLearningDeck(activeDeckSwitchTarget.id, activeDeckSwitchTarget.sourceDate, '');
-                }
+                applyDeckToActiveTarget('');
                 return;
             }
         });
@@ -23366,7 +23585,7 @@ function renderPanchangaDetailHTML(ds) {
         function handleOutsideDismiss(e){
             if(menu.style.display === 'none') return;
             if(e.target && typeof e.target.closest === 'function'){
-                if(e.target.closest('#learningDeckPickerMenu') || e.target.closest('.learning-deck-btn')) return;
+                if(e.target.closest('#learningDeckPickerMenu') || e.target.closest('.learning-deck-btn') || e.target.closest('[data-lt="bulk-deck"]')) return;
             }
             closeDeckPickerMenu();
         }
@@ -23386,6 +23605,7 @@ function renderPanchangaDetailHTML(ds) {
 
         window.addEventListener('scroll', (e) => {
             if(menu.style.display === 'none') return;
+            if(Date.now() - deckPickerOpenedAt < 250) return;
             // Crucial fix: do NOT close menu when scrolling INSIDE the dropdown menu itself!
             if(e.target && (e.target === menu || (menu.contains && menu.contains(e.target)))) {
                 return;
@@ -23425,6 +23645,8 @@ function renderPanchangaDetailHTML(ds) {
         openDeckPickerMenu: typeof openDeckPickerMenu === 'function' ? openDeckPickerMenu : undefined,
         closeDeckPickerMenu: typeof closeDeckPickerMenu === 'function' ? closeDeckPickerMenu : undefined,
         switchLearningDeck: typeof switchLearningDeck === 'function' ? switchLearningDeck : undefined,
+        openBulkDeckPickerMenu: typeof openBulkDeckPickerMenu === 'function' ? openBulkDeckPickerMenu : undefined,
+        switchMultipleLearningDecks: typeof switchMultipleLearningDecks === 'function' ? switchMultipleLearningDecks : undefined,
         getAllLearningsAcrossDates: typeof getAllLearningsAcrossDates === 'function' ? getAllLearningsAcrossDates : undefined,
         getLearningsSearchQuery: () => typeof learningsSearchQuery !== 'undefined' ? learningsSearchQuery : '',
         setLearningsSearchQuery: (q) => {
@@ -23593,6 +23815,8 @@ function renderPanchangaDetailHTML(ds) {
         openDeckPickerMenu: typeof openDeckPickerMenu === 'function' ? openDeckPickerMenu : undefined,
         closeDeckPickerMenu: typeof closeDeckPickerMenu === 'function' ? closeDeckPickerMenu : undefined,
         switchLearningDeck: typeof switchLearningDeck === 'function' ? switchLearningDeck : undefined,
+        openBulkDeckPickerMenu: typeof openBulkDeckPickerMenu === 'function' ? openBulkDeckPickerMenu : undefined,
+        switchMultipleLearningDecks: typeof switchMultipleLearningDecks === 'function' ? switchMultipleLearningDecks : undefined,
         getAllLearningsAcrossDates: typeof getAllLearningsAcrossDates === 'function' ? getAllLearningsAcrossDates : undefined,
         getLearningsSearchQuery: () => typeof learningsSearchQuery !== 'undefined' ? learningsSearchQuery : '',
         setLearningsSearchQuery: (q) => {
@@ -27914,7 +28138,7 @@ function renderPanchangaDetailHTML(ds) {
         }
         if('serviceWorker' in navigator){
     window.addEventListener('load', function(){
-        navigator.serviceWorker.register('sw.js?v=47').then(function(reg){
+        navigator.serviceWorker.register('sw.js?v=48').then(function(reg){
             if(reg) reg.update().catch(function(){});
         }).catch(function(err){
             console.log('SW registration error:', err);

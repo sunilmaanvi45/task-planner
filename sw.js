@@ -1,4 +1,4 @@
-﻿const CACHE_NAME = 'task-planner-v47';
+﻿const CACHE_NAME = 'task-planner-v48';
 const urlsToCache = [
   './',
   './index.html',
