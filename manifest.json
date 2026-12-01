@@ -1,7 +1,7 @@
-﻿{
+{
   "name": "Task Planner & To-Do List",
   "short_name": "TaskPlanner",
-  "description": "Smart daily & weekly task planner with Eisenhower matrix, PERT network, and habit tracker.",
+  "description": "Smart daily & weekly task planner with Eisenhower matrix, PERT network, habit tracker, Panchanga, and relationship journal.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
