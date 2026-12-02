@@ -539,11 +539,17 @@
 }
 .quick-learning-input:focus{border-color:var(--accent-border);box-shadow:var(--focus-ring);width:240px;}
 .quick-learning-input::placeholder{color:var(--text-secondary);opacity:.75;}
-.learnings-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:var(--sp-3);max-height:290px;overflow-y:auto;padding:2px;scrollbar-gutter:stable}
+.learnings-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:var(--sp-3);max-height:290px;overflow-y:auto;padding:5px;scrollbar-gutter:stable}
 .learnings-empty{text-align:center;color:var(--text-secondary);font-size:var(--fs-xs);padding:var(--sp-5);opacity:.7}
 .learning-tile{background:var(--learning-tile-bg);border:1.5px solid var(--border);border-radius:var(--r-lg);padding:var(--sp-3);cursor:pointer;display:flex;flex-direction:column;gap:var(--sp-2);min-height:112px;position:relative;overflow:hidden;transition:border-color var(--dur-base) var(--ease-in-out),box-shadow var(--dur-base) var(--ease-out),transform var(--dur-base) var(--ease-out)}
 .learning-tile:hover{border-color:var(--accent-border);box-shadow:var(--shadow-lg);transform:translateY(-2px)}
 .learning-tile:active{transform:translateY(-1px) scale(.99)}
+.learning-tile:focus{outline:none}
+.learning-tile:focus-visible{border-color:var(--accent);outline:2.5px solid var(--accent);outline-offset:2px}
+@keyframes learningAddedPulse{0%{box-shadow:0 0 0 0 rgba(61,107,245,.55),var(--shadow-lg);background:var(--accent-hover)}35%{box-shadow:0 0 0 5px rgba(61,107,245,.28),var(--shadow-lg);background:var(--accent-light)}100%{box-shadow:0 0 0 0 rgba(61,107,245,0),var(--shadow-md);background:var(--learning-tile-bg)}}
+.learning-tile.newly-added{border-color:var(--accent);outline:2.5px solid var(--accent);outline-offset:2px;animation:learningAddedPulse 2.4s var(--ease-out) forwards}
+@media (forced-colors:active){.learning-tile:focus-visible,.learning-tile.newly-added{outline:3px solid Highlight;outline-offset:2px}}
+@media (prefers-reduced-motion:reduce){.learning-tile.newly-added{animation:none;background:var(--accent-light)}}
 .learning-tile.completed{opacity:.62;border-color:var(--success-border);background:var(--success-tint)}
 .learning-tile.completed .learning-tile-title,
 .learning-tile.completed .learning-tile-title *,

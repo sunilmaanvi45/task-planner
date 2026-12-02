@@ -14,6 +14,9 @@ import { scheduleCloudPush } from '../core/sync.js';
 let learningsSearchQuery = '';
 let editingLearningInfo = null;
 let activeDeckSwitchTarget = null;
+let learningFocusSeq = 0;
+let activeAddedHighlightId = null;
+let learningHighlightTimer = null;
 
 export function getTypeIcon(t) {
   return t === 'text' ? '\ud83d\udcdd' : t === 'youtube' ? '\u25b6\ufe0f' : t === 'link' ? '\ud83d\udd17' : t === 'file' ? '\ud83d\udcc1' : '\ud83d\udccc';
@@ -371,7 +374,7 @@ export function buildLearningTileHTML(l, isActive) {
   const durBadge = (l.duration && !isNaN(l.duration) && Number(l.duration) > 0) ? `<span class="task-meta-pill" title="Duration: ${l.duration}m">&#9201; ${l.duration}m</span>` : '';
   const previewHTML = (l.type === 'text' || !l.type) ? renderInlineMarkdown(tp) : escapeHtml(tp);
 
-  return `<div class="learning-tile${l.completed ? ' completed' : ''}${isActive ? ' active-learning' : ''}${selected ? ' selected' : ''}" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}"><div class="learning-select-box${selected ? ' selected' : ''}" data-select-learning="${l.id}" data-select-source="${l._sourceDate}"></div><div class="learning-tile-drag" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}" title="Drag into Calendar">&#10255;</div><div class="learning-tile-top"><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="learning-tile-title">${renderInlineMarkdown(title)}</span></div><div class="learning-tile-preview">${previewHTML}</div><div class="learning-tile-bottom"><span class="srs-badge srs-${s.status}">${s.label}</span><div class="learning-tile-actions">${deckBtn}${durBadge}${l.votes > 0 ? `<span class="task-meta-pill" title="Votes">&#9650; ${l.votes}</span>` : ''}</div></div></div>`;
+  return `<div class="learning-tile${l.completed ? ' completed' : ''}${isActive ? ' active-learning' : ''}${selected ? ' selected' : ''}" tabindex="-1" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}"><div class="learning-select-box${selected ? ' selected' : ''}" data-select-learning="${l.id}" data-select-source="${l._sourceDate}"></div><div class="learning-tile-drag" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}" title="Drag into Calendar">&#10255;</div><div class="learning-tile-top"><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="learning-tile-title">${renderInlineMarkdown(title)}</span></div><div class="learning-tile-preview">${previewHTML}</div><div class="learning-tile-bottom"><span class="srs-badge srs-${s.status}">${s.label}</span><div class="learning-tile-actions">${deckBtn}${durBadge}${l.votes > 0 ? `<span class="task-meta-pill" title="Votes">&#9650; ${l.votes}</span>` : ''}</div></div></div>`;
 }
 
 export function renderLearningsToolbar() {
@@ -500,6 +503,11 @@ export function renderLearningsSection() {
   const activeSec = document.getElementById('learningsActiveSection');
   const activeGrid = document.getElementById('learningsActiveGrid');
   const grid = document.getElementById('learningsGrid');
+  const prevFocusedId = (typeof document !== 'undefined' && document.activeElement?.classList?.contains?.('learning-tile'))
+    ? document.activeElement.dataset?.id
+    : null;
+  const prevActiveScrollTop = activeGrid?.scrollTop || 0;
+  const prevGridScrollTop = grid?.scrollTop || 0;
   let al = null, ol = [...learnings];
 
   if (!isSearching && learnings.length > 0) {
@@ -524,6 +532,18 @@ export function renderLearningsSection() {
       grid.innerHTML = `<div class="learnings-empty">${msg}</div>`;
     } else {
       grid.innerHTML = ol.map((l) => buildLearningTileHTML(l, false)).join('');
+    }
+  }
+  if (activeGrid && prevActiveScrollTop) activeGrid.scrollTop = prevActiveScrollTop;
+  if (grid && prevGridScrollTop) grid.scrollTop = prevGridScrollTop;
+  if (activeAddedHighlightId) {
+    findRenderedLearningTile(activeAddedHighlightId)?.classList?.add('newly-added');
+  }
+  if (prevFocusedId) {
+    const restoreTile = findRenderedLearningTile(prevFocusedId);
+    if (restoreTile) {
+      restoreTile.tabIndex = -1;
+      restoreTile.focus?.({ preventScroll: true });
     }
   }
   renderLearningsToolbar();
@@ -884,6 +904,116 @@ function getTargetDateForNewLearning() {
   return getTodayStr();
 }
 
+function expandLearningsSectionIfCollapsed() {
+  const sec = document.getElementById('learningsSection');
+  if (sec?.classList?.contains('collapsed')) {
+    sec.classList.remove('collapsed');
+    sec.querySelector(':scope > .ui-section-header')?.setAttribute('aria-expanded', 'true');
+    emit('ui:section-expanded', { id: 'learningsSection' });
+  }
+}
+
+function findRenderedLearningTile(id) {
+  if (!id) return null;
+  const tiles = document.querySelectorAll('#learningsActiveGrid .learning-tile, #learningsGrid .learning-tile');
+  for (const el of tiles) {
+    if (el?.dataset?.id === id) return el;
+  }
+  return null;
+}
+
+function scrollIntoViewAsync(element, options, scrollers = []) {
+  if (typeof element?.scrollIntoView !== 'function') return Promise.resolve();
+  const result = element.scrollIntoView(options);
+  if (result instanceof Promise) return result;
+  const targets = Array.from(new Set(scrollers.filter((s) => s && typeof s.addEventListener === 'function')));
+  if (!targets.length) return Promise.resolve();
+  return new Promise((resolve) => {
+    let timeoutId;
+    const finish = () => {
+      clearTimeout(timeoutId);
+      targets.forEach((s) => {
+        s.removeEventListener('scrollend', onScrollEnd);
+        s.removeEventListener('scroll', onScroll);
+      });
+      resolve();
+    };
+    const onScroll = () => {
+      clearTimeout(timeoutId);
+      timeoutId = setTimeout(finish, 100);
+    };
+    const onScrollEnd = () => {
+      if (targets.length === 1) finish();
+      else onScroll();
+    };
+    targets.forEach((s) => {
+      s.addEventListener('scrollend', onScrollEnd);
+      s.addEventListener('scroll', onScroll, { passive: true });
+    });
+    timeoutId = setTimeout(finish, 100);
+  });
+}
+
+async function focusAddedLearning(id, targetDate, deck = '') {
+  const seq = ++learningFocusSeq;
+  activeAddedHighlightId = null;
+  clearTimeout(learningHighlightTimer);
+  expandLearningsSectionIfCollapsed();
+
+  let tile = findRenderedLearningTile(id);
+  if (!tile) {
+    let needsRender = false;
+    if (learningsSearchQuery.trim()) {
+      learningsSearchQuery = '';
+      const searchIn = document.getElementById('learningsSearchInput');
+      const searchClr = document.getElementById('learningsSearchClear');
+      if (searchIn) searchIn.value = '';
+      if (searchClr) searchClr.style.display = 'none';
+      needsRender = true;
+    }
+    const desiredDeck = deck ? String(deck).trim() : '';
+    if (desiredDeck && state.deckFilter && state.deckFilter !== desiredDeck) {
+      state.deckFilter = desiredDeck;
+      needsRender = true;
+    } else if (!desiredDeck && state.deckFilter && state.deckFilter !== '__none__') {
+      state.deckFilter = '';
+      needsRender = true;
+    }
+    const targetShown = (state.selectionMode === 'daily' && state.selectedDateStr === targetDate)
+      || (state.selectionMode === 'weekly' && state.selectedWeekId);
+    if (!targetShown && targetDate) {
+      emit('calendar:select-date', { dateStr: targetDate, animate: false });
+      needsRender = false;
+    }
+    if (needsRender) renderLearningsSection();
+    tile = findRenderedLearningTile(id);
+  }
+  if (!tile) return;
+
+  document.querySelectorAll('.learning-tile.newly-added').forEach((n) => n.classList.remove('newly-added'));
+  const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  await scrollIntoViewAsync(
+    tile,
+    { behavior: reducedMotion ? 'auto' : 'smooth', block: 'center', inline: 'nearest' },
+    [tile.closest?.('.learnings-grid'), typeof window !== 'undefined' ? window : null]
+  );
+
+  const liveTile = findRenderedLearningTile(id) || tile;
+  if (seq !== learningFocusSeq || !liveTile || liveTile.isConnected === false) return;
+  if (liveTile !== tile) {
+    liveTile.scrollIntoView?.({ behavior: 'auto', block: 'center', inline: 'nearest' });
+  }
+  liveTile.tabIndex = -1;
+  liveTile.focus?.({ preventScroll: true });
+  activeAddedHighlightId = id;
+  liveTile.classList.add('newly-added');
+  clearTimeout(learningHighlightTimer);
+  learningHighlightTimer = setTimeout(() => {
+    if (activeAddedHighlightId === id) activeAddedHighlightId = null;
+    findRenderedLearningTile(id)?.classList?.remove('newly-added');
+  }, 2800);
+}
+
 function saveNewLearning() {
   const type = document.getElementById('learningFormType')?.value || 'text';
   const title = document.getElementById('learningFormTitle')?.value?.trim() || '';
@@ -896,8 +1026,9 @@ function saveNewLearning() {
   pushUndo('Add learning');
   rememberLearningType(type);
   const td = getTargetDateForNewLearning();
+  const newId = genUniqueId('l_');
   addLearningToDate(td, {
-    id: genUniqueId('l_'),
+    id: newId,
     type,
     title: title || (type === 'text' ? 'Note' : type === 'youtube' ? 'YouTube' : type === 'link' ? 'Link' : 'File'),
     content: type === 'file' ? '' : content,
@@ -908,8 +1039,10 @@ function saveNewLearning() {
     deck
   });
   closeLearningModal();
+  expandLearningsSectionIfCollapsed();
   renderLearningsSection();
   emit('data:mutated', { source: 'learnings', dates: [td] });
+  focusAddedLearning(newId, td, deck);
 }
 
 function saveEditedLearning() {
@@ -979,9 +1112,10 @@ export function handleQuickLearningSubmit() {
   const selVal = document.getElementById('deckFilterSelect')?.value;
   const deck = (state.deckFilter && state.deckFilter !== '__none__') ? state.deckFilter : ((selVal && selVal !== '__none__') ? selVal : '');
   const td = getTargetDateForNewLearning();
+  const newId = genUniqueId('l_');
   pushUndo('Quick add learning');
   addLearningToDate(td, {
-    id: genUniqueId('l_'),
+    id: newId,
     type,
     title,
     content: link || '',
@@ -992,9 +1126,11 @@ export function handleQuickLearningSubmit() {
     deck
   });
   input.value = '';
+  expandLearningsSectionIfCollapsed();
   renderLearningsSection();
   emit('data:mutated', { source: 'learnings', dates: [td] });
   showSaved();
+  focusAddedLearning(newId, td, deck);
 }
 
 export function goToOldestDue() {
@@ -1114,6 +1250,12 @@ export function initLearnings() {
     const g = document.getElementById(gid);
     if (!g) return;
     g.addEventListener('click', handleLearningGridClick);
+    g.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target?.classList?.contains('learning-tile')) {
+        e.preventDefault();
+        openLearningModal(e.target.dataset.id, e.target.dataset.source);
+      }
+    });
     g.addEventListener('dragstart', handleLearningDragStart);
     g.addEventListener('dragend', () => {
       document.querySelectorAll('.learning-dragging').forEach((n) => n.classList.remove('learning-dragging'));
@@ -1257,6 +1399,6 @@ export function initLearnings() {
   on('idb:ready', renderLearningsSection);
   on('sync:applied', (p) => { if (!p?.skipActiveEditor) renderLearningsSection(); });
   on('undo:restored', renderLearningsSection);
-  on('date:selected', renderLearningsSection);
+  on('date:selected', () => { activeAddedHighlightId = null; renderLearningsSection(); });
   on('data:mutated', (p) => { if (p?.source !== 'learnings') renderLearningsSection(); });
 }
