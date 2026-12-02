@@ -635,24 +635,31 @@ export function getCurrentData() {
 }
 
 export function saveCurrentData(data) {
-  if (data.tasks) data.tasks = data.tasks.filter((t) => t.text && t.text.trim() !== '');
+  const activeTaskId = (typeof document !== 'undefined' && document.activeElement?.classList?.contains?.('task-text'))
+    ? document.activeElement.dataset?.id
+    : null;
+  const allTasks = Array.isArray(data.tasks) ? data.tasks : [];
+  const persistedData = { ...data, tasks: allTasks.filter((t) => t.text && t.text.trim() !== '') };
   if (data.textCalendar === undefined && state.selectionMode === 'daily' && state.selectedDateStr) {
     const existing = getData(state.selectedDateStr);
-    if (Array.isArray(existing?.textCalendar)) data.textCalendar = existing.textCalendar;
+    if (Array.isArray(existing?.textCalendar)) persistedData.textCalendar = existing.textCalendar;
   }
-  state.currentDataCache = structuredClone(data);
+  const cachedTasks = activeTaskId
+    ? allTasks.filter((t) => (t.text && t.text.trim() !== '') || t.id === activeTaskId)
+    : persistedData.tasks;
+  state.currentDataCache = structuredClone({ ...persistedData, tasks: cachedTasks });
   if (state.selectionMode === 'daily' && state.selectedDateStr) {
-    if (!isDayEmpty(data)) saveData(state.selectedDateStr, data);
+    if (!isDayEmpty(persistedData)) saveData(state.selectedDateStr, persistedData);
     else deleteData(state.selectedDateStr);
     emit('ui:saved');
     emit('cell:update', { dateStr: state.selectedDateStr, pop: true });
   } else if (state.selectionMode === 'weekly' && state.selectedWeekId) {
-    if (data.tasks?.length || data.notes?.trim()) saveWeekData(state.selectedWeekId, data);
+    if (persistedData.tasks?.length || persistedData.notes?.trim()) saveWeekData(state.selectedWeekId, persistedData);
     else deleteWeekData(state.selectedWeekId);
     emit('ui:saved');
-    emit('week:update', { weekId: state.selectedWeekId, pop: true });
+    emit('week:update', { weekId: state.selectedWeekId, pop: true, skipDetail: true });
   }
-  emit('data:mutated', { reason: 'save-current' });
+  emit('data:mutated', { source: 'save-current', reason: 'save-current' });
 }
 
 export function deferTask(taskId, days) {

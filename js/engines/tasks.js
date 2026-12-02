@@ -368,6 +368,11 @@ export function renderTaskList(tasks) {
 
   const sc = document.getElementById('detailPanel');
   const prevScroll = sc ? sc.scrollTop : 0;
+  const actEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const editingTaskId = (actEl?.classList?.contains?.('task-text') && listEl.contains?.(actEl)) ? actEl.dataset?.id : null;
+  const editingText = editingTaskId ? actEl.value : null;
+  const editingSelStart = editingTaskId ? actEl.selectionStart : null;
+  const editingSelEnd = editingTaskId ? actEl.selectionEnd : null;
   listEl.innerHTML = '';
 
   const allTasks = tasks || [];
@@ -415,7 +420,26 @@ export function renderTaskList(tasks) {
     listEl.appendChild(sec);
   });
 
-  if (sc) requestAnimationFrame(() => { sc.scrollTop = prevScroll; });
+  if (sc) {
+    sc.scrollTop = prevScroll;
+    requestAnimationFrame(() => { sc.scrollTop = prevScroll; });
+  }
+  if (editingTaskId) {
+    for (const ta of listEl.querySelectorAll('.task-text')) {
+      if (ta.dataset?.id !== editingTaskId) continue;
+      const wrap = ta.closest('.task-text-wrap');
+      if (editingText !== null && ta.value !== editingText) ta.value = editingText;
+      wrap?.classList.add('editing');
+      autoResizeTextarea(ta);
+      ta.focus?.({ preventScroll: true });
+      try {
+        if (typeof editingSelStart === 'number' && typeof editingSelEnd === 'number') {
+          ta.setSelectionRange(editingSelStart, editingSelEnd);
+        }
+      } catch {}
+      break;
+    }
+  }
   renderTaskToolbar();
 }
 

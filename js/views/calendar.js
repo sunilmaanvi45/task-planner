@@ -452,7 +452,7 @@ export function initCalendar() {
   on('cell:update', (p) => { if (p?.dateStr) updateSingleCell(p.dateStr, p); });
   on('week:update', (p) => {
     if (p?.weekId) updateSingleWeekCell(p.weekId, p);
-    if (state.selectionMode === 'weekly' && state.selectedWeekId === p?.weekId) updateDetailPanelWeek(getWeekData(p.weekId), p.weekId);
+    if (!p?.skipDetail && state.selectionMode === 'weekly' && state.selectedWeekId === p?.weekId) updateDetailPanelWeek(getWeekData(p.weekId), p.weekId);
   });
   on('calendar:render', (p) => renderCalendar(p));
   on('calendar:select-date', (p) => {

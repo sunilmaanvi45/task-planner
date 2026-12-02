@@ -3,7 +3,7 @@ import {
   formatDateStr, getTodayStr, getDaysInMonth, addDaysToDateStr, computeWeeksForMonth,
   genUniqueId, escapeHtml, renderMarkdown, renderInlineMarkdown, getDeferMultiplierSelectHtml
 } from '../core/utils.js';
-import { state, on, emit, flushDebounced } from '../core/store.js';
+import { state, on, emit, registerFlushHandler, flushDebounced } from '../core/store.js';
 import {
   appStorage, getData, saveData, deleteData, getWeekData, isDayEmpty,
   findLearningById, pruneEisenItemGlobal, pushUndo
@@ -13,6 +13,7 @@ import { scheduleCloudPush } from '../core/sync.js';
 
 let learningsSearchQuery = '';
 let editingLearningInfo = null;
+let viewingNotesContext = null;
 let activeDeckSwitchTarget = null;
 let learningFocusSeq = 0;
 let activeAddedHighlightId = null;
@@ -23,8 +24,8 @@ export function getTypeIcon(t) {
 }
 
 export function getPreviewContent(l) {
-  if (l.type === 'file') return l.filePath || '';
-  return l.content || l.url || '';
+  if (l.type === 'file') return l.filePath || l.notes || '';
+  return l.content || l.url || l.notes || '';
 }
 
 export function getRegisteredDecks() {
@@ -372,9 +373,11 @@ export function buildLearningTileHTML(l, isActive) {
     : '';
   const deckBtn = `${prevBtn}<button type="button" class="learning-deck-btn ${curDeck ? 'has-deck' : 'no-deck'}" data-learning-id="${l.id}" data-source-date="${deckSrc}" title="${curDeck ? `Switch Deck (Current: ${escapeHtml(curDeck)})` : 'Assign to Deck'}"><span class="deck-btn-icon">&#128218;</span> <span class="deck-btn-text">${escapeHtml(curDeck || '+ Deck')}</span> <span class="deck-btn-arrow">&#9662;</span></button>`;
   const durBadge = (l.duration && !isNaN(l.duration) && Number(l.duration) > 0) ? `<span class="task-meta-pill" title="Duration: ${l.duration}m">&#9201; ${l.duration}m</span>` : '';
+  const hasNotes = Boolean(l.notes && String(l.notes).trim());
+  const notesBadge = hasNotes ? `<span class="task-meta-pill learning-note-pill" title="${escapeHtml(String(l.notes).trim().slice(0, 200))}">&#128221; Notes</span>` : '';
   const previewHTML = (l.type === 'text' || !l.type) ? renderInlineMarkdown(tp) : escapeHtml(tp);
 
-  return `<div class="learning-tile${l.completed ? ' completed' : ''}${isActive ? ' active-learning' : ''}${selected ? ' selected' : ''}" tabindex="-1" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}"><div class="learning-select-box${selected ? ' selected' : ''}" data-select-learning="${l.id}" data-select-source="${l._sourceDate}"></div><div class="learning-tile-drag" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}" title="Drag into Calendar">&#10255;</div><div class="learning-tile-top"><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="learning-tile-title">${renderInlineMarkdown(title)}</span></div><div class="learning-tile-preview">${previewHTML}</div><div class="learning-tile-bottom"><span class="srs-badge srs-${s.status}">${s.label}</span><div class="learning-tile-actions">${deckBtn}${durBadge}${l.votes > 0 ? `<span class="task-meta-pill" title="Votes">&#9650; ${l.votes}</span>` : ''}</div></div></div>`;
+  return `<div class="learning-tile${l.completed ? ' completed' : ''}${isActive ? ' active-learning' : ''}${selected ? ' selected' : ''}" tabindex="-1" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}"><div class="learning-select-box${selected ? ' selected' : ''}" data-select-learning="${l.id}" data-select-source="${l._sourceDate}"></div><div class="learning-tile-drag" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}" title="Drag into Calendar">&#10255;</div><div class="learning-tile-top"><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="learning-tile-title">${renderInlineMarkdown(title)}</span></div><div class="learning-tile-preview">${previewHTML}</div><div class="learning-tile-bottom"><span class="srs-badge srs-${s.status}">${s.label}</span><div class="learning-tile-actions">${deckBtn}${durBadge}${notesBadge}${l.votes > 0 ? `<span class="task-meta-pill" title="Votes">&#9650; ${l.votes}</span>` : ''}</div></div></div>`;
 }
 
 export function renderLearningsToolbar() {
@@ -441,7 +444,7 @@ export function renderLearningsSection() {
   if (isSearching) {
     const q = learningsSearchQuery.trim().toLowerCase();
     learnings = getAllLearningsAcrossDates().filter((l) =>
-      [l.title, l.content, l.url || l.filePath, l.deck].some((f) => (f || '').toLowerCase().includes(q))
+      [l.title, l.content, l.notes, l.url || l.filePath, l.deck].some((f) => (f || '').toLowerCase().includes(q))
     );
   } else if (state.selectionMode === 'daily' && state.selectedDateStr) {
     learnings = getLearningsDueForDate(state.selectedDateStr);
@@ -806,6 +809,7 @@ function wireLearningFormModal(isEdit, defaultType) {
     document.getElementById(id)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveFn(); } });
   });
   ci?.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); saveFn(); } });
+  document.getElementById('learningFormNotes')?.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); saveFn(); } });
 }
 
 function buildLearningFormHtml(values, isEdit) {
@@ -816,10 +820,95 @@ function buildLearningFormHtml(values, isEdit) {
     + `<div class="learning-form-group"><label for="learningFormDeck">Deck / Category (optional)</label><input type="text" id="learningFormDeck" list="learningDeckList" value="${escapeHtml(values.deck)}" placeholder="e.g., Spanish, React, Math" autocomplete="off" />${buildDeckDatalistHTML()}</div>`
     + `<div class="learning-form-group"><label for="learningFormDuration">Duration in minutes (optional)</label><input type="number" id="learningFormDuration" min="1" step="1" value="${values.duration}" placeholder="e.g., 15, 30" /></div>`
     + `<div class="learning-form-group" id="learningFormContentGroup"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px;"><label for="learningFormContent" id="learningFormContentLabel">Content</label><div id="learningMdToggleGroup" style="display:none;gap:4px;"><button type="button" class="learning-tab-btn active" id="btnLearningModeEdit">&#9998; Write</button><button type="button" class="learning-tab-btn" id="btnLearningModePreview">&#128065; Preview</button></div></div><textarea id="learningFormContent" placeholder="Write or paste notes...">${escapeHtml(values.content)}</textarea><div id="learningFormContentPreview" class="learning-modal-content" style="display:none;min-height:180px;max-height:48vh;overflow-y:auto;"></div><div id="learningMdHint" style="font-size:11px;color:var(--text-secondary);display:none;margin-top:2px;">Markdown supported: <b>**bold**</b>, <i>*italic*</i>, <code>\`code\`</code>, - lists, # headings</div></div>`
+    + `<div class="learning-form-group" id="learningFormNotesGroup"><label for="learningFormNotes">Notes / Important Points (optional)</label><textarea id="learningFormNotes" placeholder="Key takeaways, timestamps, or important points (Markdown supported)...">${escapeHtml(values.notes || '')}</textarea></div>`
     + `<div class="learning-form-actions"><button type="button" class="btn-cancel-learning" id="btnCancelLearning">Cancel</button><button type="button" class="btn-save-learning" id="btnSaveLearning">${isEdit ? 'Update' : 'Save Learning'}</button></div>`;
 }
 
+function flushLearningModalNotes({ render = false } = {}) {
+  if (!viewingNotesContext) return;
+  clearTimeout(viewingNotesContext.notesTimer);
+  viewingNotesContext.notesTimer = null;
+  const ta = document.getElementById('learningModalNotes');
+  if (!ta) return;
+  const nextNotes = ta.value;
+  if (nextNotes === viewingNotesContext.savedNotes) {
+    if (render && viewingNotesContext.dirty) {
+      viewingNotesContext.dirty = false;
+      renderLearningsSection();
+    }
+    return;
+  }
+  const { id, sourceDate } = viewingNotesContext;
+  if (!viewingNotesContext.undoPushed) {
+    pushUndo('Edit learning notes');
+    viewingNotesContext.undoPushed = true;
+  }
+  const ok = updateLearningInDate(sourceDate, id, { notes: nextNotes });
+  if (!ok) return;
+  viewingNotesContext.savedNotes = nextNotes;
+  viewingNotesContext.dirty = true;
+  const statusEl = document.getElementById('learningModalNotesStatus');
+  if (statusEl) {
+    statusEl.textContent = '\u2713 Saved';
+    statusEl.classList.add('saved');
+  }
+  showSaved();
+  emit('data:mutated', { source: 'learnings', dates: [sourceDate] });
+  if (render) {
+    viewingNotesContext.dirty = false;
+    renderLearningsSection();
+  }
+}
+
+function wireLearningModalNotes(id, sourceDate, initialNotes) {
+  viewingNotesContext = {
+    id,
+    sourceDate,
+    savedNotes: initialNotes,
+    notesTimer: null,
+    undoPushed: false,
+    dirty: false
+  };
+  const ta = document.getElementById('learningModalNotes');
+  const prevEl = document.getElementById('learningModalNotesPreview');
+  const bWrite = document.getElementById('btnModalNotesWrite');
+  const bPrev = document.getElementById('btnModalNotesPreview');
+  const statusEl = document.getElementById('learningModalNotesStatus');
+  if (!ta) return;
+  ta.addEventListener('input', () => {
+    if (!viewingNotesContext || viewingNotesContext.id !== id) return;
+    if (statusEl) {
+      statusEl.textContent = 'Saving\u2026';
+      statusEl.classList.remove('saved');
+    }
+    clearTimeout(viewingNotesContext.notesTimer);
+    viewingNotesContext.notesTimer = setTimeout(() => {
+      flushLearningModalNotes({ render: false });
+    }, 350);
+  });
+  ta.addEventListener('blur', () => flushLearningModalNotes({ render: true }));
+  if (bWrite && bPrev && prevEl) {
+    bWrite.addEventListener('click', () => {
+      ta.style.display = 'block';
+      prevEl.style.display = 'none';
+      bWrite.classList.add('active');
+      bPrev.classList.remove('active');
+      ta.focus();
+    });
+    bPrev.addEventListener('click', () => {
+      flushLearningModalNotes({ render: false });
+      prevEl.innerHTML = ta.value.trim() ? renderMarkdown(ta.value) : '<i style="color:var(--text-secondary);">(no notes yet)</i>';
+      ta.style.display = 'none';
+      prevEl.style.display = 'block';
+      bPrev.classList.add('active');
+      bWrite.classList.remove('active');
+    });
+  }
+}
+
 function cleanupLearningModal() {
+  flushLearningModalNotes({ render: true });
+  viewingNotesContext = null;
   document.getElementById('learningModal')?.classList.remove('completed');
   const body = document.getElementById('learningModalBody');
   if (body) body.innerHTML = '';
@@ -831,6 +920,8 @@ export function closeLearningModal() {
 }
 
 export function openLearningModal(id, sourceDate) {
+  flushLearningModalNotes({ render: false });
+  viewingNotesContext = null;
   let found = sourceDate ? (() => { const it = getData(sourceDate)?.learnings?.find((x) => x.id === id); return it ? { dateStr: sourceDate, learning: it } : null; })() : null;
   if (!found) found = findLearningById(id);
   if (!found) return;
@@ -856,6 +947,20 @@ export function openLearningModal(id, sourceDate) {
     b += `<div class="learning-modal-file"><span>&#128193; ${escapeHtml(fp)}</span><button type="button" class="file-path-copy" data-copy-path="${escapeHtml(fp)}">&#128203;</button></div>`;
   }
 
+  const savedNotes = String(l.notes || '');
+  b += `<div class="learning-modal-notes-section">`
+    + `<div class="learning-modal-notes-header">`
+    + `<label class="learning-modal-srs-label" for="learningModalNotes">&#128221; Notes</label>`
+    + `<div class="learning-modal-notes-tools">`
+    + `<span class="learning-modal-notes-status" id="learningModalNotesStatus"></span>`
+    + `<div class="learning-modal-notes-tabs">`
+    + `<button type="button" class="learning-tab-btn active" id="btnModalNotesWrite">&#9998; Write</button>`
+    + `<button type="button" class="learning-tab-btn" id="btnModalNotesPreview">&#128065; Preview</button>`
+    + `</div></div></div>`
+    + `<textarea id="learningModalNotes" class="learning-modal-notes-input" placeholder="Jot down important points, key takeaways, or timestamps...">${escapeHtml(savedNotes)}</textarea>`
+    + `<div id="learningModalNotesPreview" class="learning-modal-content learning-modal-notes-preview" style="display:none;"></div>`
+    + `</div>`;
+
   if (!l.completed) {
     b += `<div class="learning-modal-srs-label" style="margin-top:8px;">Defer:</div><div class="learning-modal-defer">${getDeferMultiplierSelectHtml('learningModalDeferMult', state.currentLearningDeferMult)}<button type="button" class="learning-modal-defer-btn" data-action="modal-defer" data-id="${l.id}" data-source="${found.dateStr}" data-days="-7">&#8722;1w</button><button type="button" class="learning-modal-defer-btn" data-action="modal-defer" data-id="${l.id}" data-source="${found.dateStr}" data-days="-1">&#8722;1d</button><button type="button" class="learning-modal-defer-btn" data-action="modal-defer" data-id="${l.id}" data-source="${found.dateStr}" data-days="1">+1d</button><button type="button" class="learning-modal-defer-btn" data-action="modal-defer" data-id="${l.id}" data-source="${found.dateStr}" data-days="7">+1w</button><button type="button" class="learning-modal-defer-btn" data-action="modal-defer" data-id="${l.id}" data-source="${found.dateStr}" data-days="30">+1m</button></div>`;
   }
@@ -864,6 +969,7 @@ export function openLearningModal(id, sourceDate) {
   bodyEl.innerHTML = b;
   modal?.classList.toggle('completed', !!l.completed);
   ModalStack.open('learningModalOverlay', cleanupLearningModal);
+  wireLearningModalNotes(l.id, found.dateStr, savedNotes);
 }
 
 export function openAddLearningModal() {
@@ -871,7 +977,7 @@ export function openAddLearningModal() {
   const defaultType = getLastLearningType();
   const defaultDeck = (state.deckFilter && state.deckFilter !== '__none__') ? state.deckFilter : '';
   document.getElementById('learningModalTitle').innerHTML = '&#129504; New Learning';
-  document.getElementById('learningModalBody').innerHTML = buildLearningFormHtml({ type: defaultType, title: '', deck: defaultDeck, duration: '', content: '' }, false);
+  document.getElementById('learningModalBody').innerHTML = buildLearningFormHtml({ type: defaultType, title: '', deck: defaultDeck, duration: '', content: '', notes: '' }, false);
   ModalStack.open('learningModalOverlay', cleanupLearningModal);
   wireLearningFormModal(false, defaultType);
 }
@@ -888,7 +994,8 @@ export function openEditLearningModal(id, sourceDate) {
     title: l.title || '',
     deck: l.deck || '',
     duration: l.duration || '',
-    content: l.type === 'file' ? (l.filePath || '') : (l.content || l.url || '')
+    content: l.type === 'file' ? (l.filePath || '') : (l.content || l.url || ''),
+    notes: l.notes || ''
   }, true);
   ModalStack.open('learningModalOverlay', cleanupLearningModal);
   wireLearningFormModal(true, l.type || 'text');
@@ -1021,7 +1128,8 @@ function saveNewLearning() {
   const durVal = document.getElementById('learningFormDuration')?.value?.trim() || '';
   const duration = (durVal && !isNaN(durVal) && Number(durVal) > 0) ? Number(durVal) : null;
   const content = document.getElementById('learningFormContent')?.value?.trim() || '';
-  if (!title && !content) { alert('Please enter a title or content.'); return; }
+  const notes = document.getElementById('learningFormNotes')?.value ?? '';
+  if (!title && !content && !notes.trim()) { alert('Please enter a title, content, or notes.'); return; }
   if (deck) { registerDeck(deck); recordDeckUsage(deck); }
   pushUndo('Add learning');
   rememberLearningType(type);
@@ -1033,6 +1141,7 @@ function saveNewLearning() {
     title: title || (type === 'text' ? 'Note' : type === 'youtube' ? 'YouTube' : type === 'link' ? 'Link' : 'File'),
     content: type === 'file' ? '' : content,
     filePath: type === 'file' ? content : '',
+    notes,
     duration,
     votes: 0,
     createdAt: Date.now(),
@@ -1053,7 +1162,8 @@ function saveEditedLearning() {
   const durVal = document.getElementById('learningFormDuration')?.value?.trim() || '';
   const duration = (durVal && !isNaN(durVal) && Number(durVal) > 0) ? Number(durVal) : null;
   const content = document.getElementById('learningFormContent')?.value?.trim() || '';
-  if (!title && !content) { alert('Please enter a title or content.'); return; }
+  const notes = document.getElementById('learningFormNotes')?.value ?? '';
+  if (!title && !content && !notes.trim()) { alert('Please enter a title, content, or notes.'); return; }
 
   const curL = findLearningById(editingLearningInfo.id)?.learning;
   const curD = curL?.deck ? String(curL.deck).trim() : '';
@@ -1068,6 +1178,7 @@ function saveEditedLearning() {
     title: title || (type === 'text' ? 'Note' : type === 'youtube' ? 'YouTube' : type === 'link' ? 'Link' : 'File'),
     content: type === 'file' ? '' : content,
     filePath: type === 'file' ? content : '',
+    notes,
     deck,
     duration,
     ...prevDeckProp
@@ -1353,18 +1464,41 @@ export function initLearnings() {
     const cp = e.target.closest('[data-copy-path]');
     if (cp) { copyToClipboard(cp.dataset.copyPath); return; }
     const db = e.target.closest('[data-action="modal-delete"]');
-    if (db) { if (confirm('Delete this learning?')) { deleteLearning(db.dataset.id, db.dataset.source); closeLearningModal(); } return; }
+    if (db) {
+      if (confirm('Delete this learning?')) {
+        if (viewingNotesContext) { clearTimeout(viewingNotesContext.notesTimer); viewingNotesContext = null; }
+        deleteLearning(db.dataset.id, db.dataset.source);
+        closeLearningModal();
+      }
+      return;
+    }
     const dn = e.target.closest('[data-action="modal-done"]');
-    if (dn) { markLearningDone(dn.dataset.id, dn.dataset.source); closeLearningModal(); return; }
+    if (dn) {
+      flushLearningModalNotes({ render: false });
+      viewingNotesContext = null;
+      markLearningDone(dn.dataset.id, dn.dataset.source);
+      closeLearningModal();
+      return;
+    }
     const eb = e.target.closest('[data-action="modal-edit"]');
-    if (eb) { const { id, source } = eb.dataset; closeLearningModal(); openEditLearningModal(id, source); return; }
+    if (eb) {
+      const { id, source } = eb.dataset;
+      flushLearningModalNotes({ render: false });
+      viewingNotesContext = null;
+      closeLearningModal();
+      openEditLearningModal(id, source);
+      return;
+    }
     const df = e.target.closest('[data-action="modal-defer"]');
     if (df) {
       const m = parseInt(document.getElementById('learningModalDeferMult')?.value || state.currentLearningDeferMult || 1, 10) || 1;
       state.currentLearningDeferMult = m;
+      flushLearningModalNotes({ render: false });
+      viewingNotesContext = null;
       deferLearning(df.dataset.id, parseInt(df.dataset.days, 10) * m, df.dataset.source);
     }
   });
+  registerFlushHandler(() => flushLearningModalNotes({ render: false }));
 
   const menu = document.getElementById('learningDeckPickerMenu');
   if (menu) {

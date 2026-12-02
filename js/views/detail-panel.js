@@ -329,7 +329,7 @@ export function initDetailPanel() {
   on('detail:schedule-save', () => scheduleDetailSave());
   on('ui:section-expanded', ({ id }) => setUiSectionState(id, false));
   on('data:mutated', (p) => {
-    if (p?.source === 'storage' || p?.source === 'wtb') return;
+    if (p?.source === 'storage' || p?.source === 'wtb' || p?.source === 'save-current' || p?.source === 'learnings') return;
     if (state.selectionMode === 'daily' && state.selectedDateStr && (!p?.dates || p.dates.includes(state.selectedDateStr))) {
       updateDetailPanel(getData(state.selectedDateStr) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] }, state.selectedDateStr);
     }

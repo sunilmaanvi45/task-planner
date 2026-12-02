@@ -1072,6 +1072,18 @@ body.text-calendar-mode .text-magnifier-btn{
 .learning-modal-link:hover{background:var(--accent-hover);text-decoration:underline}
 .learning-modal-file{display:flex;align-items:center;gap:var(--sp-3);padding:var(--sp-3) var(--sp-4);background:var(--file-chip-bg);border:1px solid var(--file-chip-border);border-radius:var(--r-md);font-family:var(--font-mono);font-size:var(--fs-sm);color:var(--text)}
 .learning-modal-file .file-path-copy{margin-left:auto}
+.learning-modal-notes-section{display:flex;flex-direction:column;gap:var(--sp-2);margin-top:var(--sp-1)}
+.learning-modal-notes-header{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap}
+.learning-modal-notes-tools{display:inline-flex;align-items:center;gap:var(--sp-2);margin-left:auto}
+.learning-modal-notes-status{font-size:var(--fs-2xs);font-weight:600;color:var(--text-secondary);min-height:1em}
+.learning-modal-notes-status.saved{color:var(--success)}
+.learning-modal-notes-tabs{display:inline-flex;gap:4px}
+.learning-modal-notes-input{width:100%;height:auto;field-sizing:content;min-height:82px;max-height:220px;min-block-size:3lh;max-block-size:10lh;padding:var(--sp-3) var(--sp-4);border:1.5px solid var(--border);border-radius:var(--r-md);background:var(--input-bg);color:var(--text);font-size:var(--fs-md);font-family:inherit;line-height:var(--lh-loose);resize:vertical;transition:border-color var(--dur-fast) var(--ease-in-out),box-shadow var(--dur-fast) var(--ease-in-out),background-color var(--dur-fast) var(--ease-in-out)}
+.learning-modal-notes-input:focus{outline:none;border-color:var(--accent-border);box-shadow:var(--focus-ring);background:var(--input-bg-focus)}
+.learning-modal-notes-input::placeholder{color:var(--text-secondary);opacity:.72}
+.learning-modal-notes-preview{margin:0;min-height:82px}
+#learningFormNotes{min-height:78px;max-height:220px}
+.learning-note-badge,.learning-note-pill{background:var(--accent-light);color:var(--accent);border-color:var(--accent-border)}
 .learning-modal-srs{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;padding:var(--sp-2) 0}
 .learning-modal-srs-label{font-size:var(--fs-2xs);font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:var(--text-secondary)}
 .learning-modal-rating-btns{display:flex;gap:var(--sp-2);flex-wrap:wrap}

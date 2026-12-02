@@ -8,11 +8,10 @@ import {
 } from '../core/utils.js';
 import { state, on, emit } from '../core/store.js';
 import {
-  appStorage, getData, saveData, findTaskByIdGlobal, findLearningById,
-  moveLearningBetweenDates, pushUndo, pruneEisenItemGlobal, recordTaskLocation
+  appStorage, getData, saveData, findTaskByIdGlobal,
+  pushUndo, pruneEisenItemGlobal, recordTaskLocation
 } from '../core/storage.js';
 import { showToast, copyToClipboard, ModalStack, exportElementPng } from '../core/dom.js';
-import { srsStatus, getTypeIcon, clearLearningSelections } from './learnings.js';
 
 const DEFAULT_TAG = 'nothing';
 let eisenDateStr = null;
@@ -27,27 +26,17 @@ let eisenJustStartMode = false;
 let activeEisenPresetId = null;
 let eisenDataCurrent = null;
 let eisenDayCache = undefined;
-let eisenLearningCache = null;
 let justStartSaveTimer = null;
 let pendingJustStartSave = null;
 
 function resetEisenCaches() {
   eisenDayCache = undefined;
-  eisenLearningCache = null;
 }
 
 function getEisenDayData() {
   if (!eisenDateStr) return null;
   if (eisenDayCache === undefined) eisenDayCache = getData(eisenDateStr);
   return eisenDayCache;
-}
-
-function findLearningCached(id) {
-  if (!eisenLearningCache) eisenLearningCache = new Map();
-  if (eisenLearningCache.has(id)) return eisenLearningCache.get(id);
-  const f = findLearningById(id) || null;
-  eisenLearningCache.set(id, f);
-  return f;
 }
 
 export function getEisenLabelTemplate() {
@@ -175,16 +164,9 @@ export function computeEisenCountsMap(y, m) {
 }
 
 function getSourceMeta(item) {
-  if (!item?.sourceId) return { votes: 0, done: false };
-  if (item.kind === 'task') {
-    const t = getEisenDayData()?.tasks?.find((x) => x.id === item.sourceId);
-    return t ? { votes: t.votes || 0, done: t.status === 'done' } : { votes: 0, done: false };
-  }
-  if (item.kind === 'learning') {
-    const f = findLearningCached(item.sourceId);
-    return f ? { votes: f.learning.votes || 0, done: f.learning.completed === true } : { votes: 0, done: false };
-  }
-  return { votes: 0, done: false };
+  if (!item?.sourceId || item.kind !== 'task') return { votes: 0, done: false };
+  const t = getEisenDayData()?.tasks?.find((x) => x.id === item.sourceId);
+  return t ? { votes: t.votes || 0, done: t.status === 'done' } : { votes: 0, done: false };
 }
 
 function resolveChipTitle(item) {
@@ -193,10 +175,6 @@ function resolveChipTitle(item) {
     const t = getEisenDayData()?.tasks?.find((x) => x.id === item.sourceId);
     const fl = t?.text?.trim() ? firstLineOf(t.text) : firstLineOf(item.title);
     return (fl || '(untitled task)').slice(0, 90);
-  }
-  if (item.kind === 'learning') {
-    const f = findLearningCached(item.sourceId);
-    return f?.learning?.title?.trim() || item.title || 'Learning';
   }
   return firstLineOf(item.title);
 }
@@ -533,44 +511,18 @@ function openEisenItemPopup(item) {
   const bodyEl = document.getElementById('eisenItemPopupBody');
   if (!ov || !titleEl || !bodyEl) return;
 
-  if (item.kind === 'learning') {
-    const f = findLearningById(item.sourceId), l = f?.learning;
-    titleEl.textContent = l?.title || item.title || 'Learning';
-    if (!l) {
-      bodyEl.innerHTML = `<div class="eisen-item-popup-text">${escapeHtml(item.detail || '(this learning could not be found)')}</div>`;
-    } else {
-      const st = srsStatus(l);
-      let meta = `<span class="eisen-item-popup-kind">${getTypeIcon(l.type)} ${escapeHtml(l.type || 'text')}</span>`;
-      meta += `<span class="srs-badge srs-${st.status}">${st.label}</span>`;
-      if (l.deck && String(l.deck).trim()) meta += `<span class="deck-badge">\ud83d\udcda ${escapeHtml(l.deck)}</span>`;
-      if (l.completed) meta += '<span class="eisen-item-popup-kind">\u2713 Done</span>';
-      if (f?.dateStr) meta += `<span class="eisen-item-popup-kind">\ud83d\udcc5 ${escapeHtml(getShortDate(f.dateStr))}</span>`;
-      let content = '';
-      if (l.type === 'file') {
-        const fp = l.filePath || l.content || '';
-        content = `<div class="eisen-item-popup-file"><span class="eisen-item-popup-file-path">\ud83d\udcc1 ${escapeHtml(fp || '(no path)')}</span><button type="button" class="file-path-copy" data-copy-path="${escapeHtml(fp)}" title="Copy path">\ud83d\udccb</button></div>`;
-      } else if (l.type === 'youtube' || l.type === 'link') {
-        const url = l.content || l.url || '';
-        content = `<a class="eisen-item-popup-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">\ud83d\udd17 ${escapeHtml(url || '(no url)')}</a>`;
-      } else {
-        content = `<div class="eisen-item-popup-text">${renderMarkdown(l.content || '(no content)')}</div>`;
-      }
-      bodyEl.innerHTML = `<div class="eisen-item-popup-meta">${meta}</div>${content}`;
-    }
+  const f = findTaskByIdGlobal(item.sourceId), t = f?.task;
+  if (!t) {
+    titleEl.textContent = firstLineOf(item.title) || '(untitled task)';
+    bodyEl.innerHTML = `<div class="eisen-item-popup-text">${escapeHtml(item.detail || '(this task could not be found)')}</div>`;
   } else {
-    const f = findTaskByIdGlobal(item.sourceId), t = f?.task;
-    if (!t) {
-      titleEl.textContent = firstLineOf(item.title) || '(untitled task)';
-      bodyEl.innerHTML = `<div class="eisen-item-popup-text">${escapeHtml(item.detail || '(this task could not be found)')}</div>`;
-    } else {
-      const raw = String(t.text || '');
-      titleEl.textContent = firstLineOf(raw) || '(untitled task)';
-      let meta = `<span class="eisen-item-popup-kind">${t.status === 'done' ? '\u2611 Done' : '\u2610 Todo'}</span>`;
-      if (t.votes > 0) meta += `<span class="task-meta-pill" title="Votes">\u25b2 ${t.votes}</span>`;
-      if (f?.dateStr) meta += `<span class="eisen-item-popup-kind">\ud83d\udcc5 ${escapeHtml(getShortDate(f.dateStr))}</span>`;
-      const files = t.attachments?.length ? `<div class="eisen-item-popup-files">${t.attachments.map((p) => `<div class="file-path-chip"><span>${escapeHtml(p)}</span><button type="button" class="file-path-copy" data-copy-path="${escapeHtml(p)}" title="Copy path">\ud83d\udccb</button></div>`).join('')}</div>` : '';
-      bodyEl.innerHTML = `<div class="eisen-item-popup-meta">${meta}</div><div class="eisen-item-popup-text">${renderMarkdown(raw)}</div>${files}`;
-    }
+    const raw = String(t.text || '');
+    titleEl.textContent = firstLineOf(raw) || '(untitled task)';
+    let meta = `<span class="eisen-item-popup-kind">${t.status === 'done' ? '\u2611 Done' : '\u2610 Todo'}</span>`;
+    if (t.votes > 0) meta += `<span class="task-meta-pill" title="Votes">\u25b2 ${t.votes}</span>`;
+    if (f?.dateStr) meta += `<span class="eisen-item-popup-kind">\ud83d\udcc5 ${escapeHtml(getShortDate(f.dateStr))}</span>`;
+    const files = t.attachments?.length ? `<div class="eisen-item-popup-files">${t.attachments.map((p) => `<div class="file-path-chip"><span>${escapeHtml(p)}</span><button type="button" class="file-path-copy" data-copy-path="${escapeHtml(p)}" title="Copy path">\ud83d\udccb</button></div>`).join('')}</div>` : '';
+    bodyEl.innerHTML = `<div class="eisen-item-popup-meta">${meta}</div><div class="eisen-item-popup-text">${renderMarkdown(raw)}</div>${files}`;
   }
   ov.classList.add('active');
 }
@@ -812,7 +764,7 @@ function executeEisenMoveToDate(target, keepQuad) {
   const toData = getData(target) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] };
   fromData.tasks = fromData.tasks || []; toData.tasks = toData.tasks || [];
 
-  const seenT = new Set(), seenL = new Set(); let moved = 0;
+  const seenT = new Set(); let moved = 0;
   const moveItemRecord = (it, qk) => {
     if (it.kind === 'task') {
       const rawId = it.sourceId || it.id.replace(/^task_/, '');
@@ -830,9 +782,6 @@ function executeEisenMoveToDate(target, keepQuad) {
       if (keepQuad && dstEisen?.quadrants[qk]) {
         dstEisen.quadrants[qk].items = [...dstEisen.quadrants[qk].items.filter((x) => x.id !== it.id), { ...it }];
       }
-    } else if (it.kind === 'learning') {
-      const lid = it.sourceId || it.id.replace(/^learn_/, '');
-      if (!seenL.has(lid)) { seenL.add(lid); moveLearningBetweenDates(lid, target, { silent: true }); moved++; }
     }
   };
 
@@ -846,9 +795,8 @@ function executeEisenMoveToDate(target, keepQuad) {
 
   saveData(fromDate, fromData); saveData(target, toData);
   saveEisenData(fromDate, srcEisen); if (keepQuad && dstEisen) saveEisenData(target, dstEisen);
-  clearAllEisenSelections(); clearLearningSelections(); resetEisenCaches(); state.currentDataCache = null;
+  clearAllEisenSelections(); resetEisenCaches(); state.currentDataCache = null;
   seenT.forEach((id) => pruneEisenItemGlobal('task', id, target));
-  seenL.forEach((id) => pruneEisenItemGlobal('learning', id, target));
   closeEisenMoveDateModal();
   renderEisen();
   emit('data:mutated', { source: 'eisen', dates: [fromDate, target] });
