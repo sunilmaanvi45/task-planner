@@ -462,15 +462,31 @@ export function renderLearningsSection() {
   const deckFilterSelect = document.getElementById('deckFilterSelect');
   if (deckFilterSelect) {
     const usageMap = getDeckUsageMap();
-    const sorted = allDecks.slice().sort((a, b) => {
-      const diff = (deckCounts[b] || 0) - (deckCounts[a] || 0);
-      if (diff !== 0) return diff;
-      const tDiff = (usageMap[b.toLowerCase()] || 0) - (usageMap[a.toLowerCase()] || 0);
-      return tDiff !== 0 ? tDiff : a.localeCompare(b);
+    const deckEntries = [
+      ...allDecks.map((d) => ({
+        value: d,
+        label: `&#128218; ${escapeHtml(d)}`,
+        count: deckCounts[d] || 0,
+        usage: usageMap[d.toLowerCase()] || 0,
+        isNone: false
+      })),
+      {
+        value: '__none__',
+        label: '&#8212; No deck &#8212;',
+        count: undeckedCount,
+        usage: -1,
+        isNone: true
+      }
+    ].sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (b.usage !== a.usage) return b.usage - a.usage;
+      if (a.isNone !== b.isNone) return a.isNone ? 1 : -1;
+      return a.value.localeCompare(b.value);
     });
     let opts = `<option value="">&#128218; All decks (${learnings.length})</option>`;
-    sorted.forEach((d) => { opts += `<option value="${escapeHtml(d)}"${d === state.deckFilter ? ' selected' : ''}>&#128218; ${escapeHtml(d)} (${deckCounts[d] || 0})</option>`; });
-    opts += `<option value="__none__"${state.deckFilter === '__none__' ? ' selected' : ''}>&#8212; No deck &#8212; (${undeckedCount})</option>`;
+    deckEntries.forEach((item) => {
+      opts += `<option value="${escapeHtml(item.value)}"${item.value === state.deckFilter ? ' selected' : ''}>${item.label} (${item.count})</option>`;
+    });
     deckFilterSelect.innerHTML = opts;
     deckFilterSelect.classList.toggle('active', state.deckFilter !== '');
   }

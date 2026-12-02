@@ -67,17 +67,9 @@ function buildTaskMetaHTML(task) {
     const def = TIMEBLOCK_DEFS.find((d) => d.id === tbId);
     meta += `<span class="task-meta-pill task-tb-pill" title="Timeblock: ${escapeHtml(def?.label || '')}">\u23f1 ${escapeHtml(def ? def.shortLabel : `${tbId}-${Number(tbId) + 3}`)}</span>`;
   }
-  const em = task.estimatedMinutes;
-  if (em !== null && em !== undefined && em !== '') meta += `<span class="task-meta-pill" title="Estimated minutes">${em}m</span>`;
   const fc = (task.attachments || []).length;
   if (fc > 0) meta += `<span class="task-meta-pill" title="Attachments">\ud83d\udcce ${fc}</span>`;
   return meta;
-}
-
-function refreshTaskRowMeta(id) {
-  const row = document.querySelector(`#taskList .task-item[data-id="${id}"] .task-row-meta`);
-  const t = (getCurrentData().tasks || []).find((x) => x.id === id);
-  if (row && t) row.innerHTML = buildTaskMetaHTML(t);
 }
 
 function anySelectionActive() {
@@ -182,11 +174,9 @@ export function renderTaskToolbar() {
   const txt = String(t.text || '').split('\n')[0].trim();
   titleEl.textContent = t.draft === true ? (txt || '(draft task)') : (txt || '(untitled task)');
   titleEl.classList.toggle('empty', !txt && t.draft !== true);
-  const em = (t.estimatedMinutes == null || t.estimatedMinutes === '') ? '' : t.estimatedMinutes;
   actionsEl.innerHTML = `
     <button class="task-toolbar-btn" data-tt="bulk-select-all" title="Select all tasks">&#9745; Select All</button>
     <select class="task-timeblock-select" id="ttTimeblock" title="Timeblock">${TIMEBLOCK_DEFS.map((d) => `<option value="${d.id}">&#9201; ${escapeHtml(d.label)}</option>`).join('')}</select>
-    <input type="number" class="task-estimated" id="ttEstimated" value="${em}" placeholder="min" min="0" step="1" title="Estimated minutes">
     <div class="task-defer-group">${getDeferMultiplierSelectHtml('taskSingleDeferMult', state.currentTaskDeferMult)}<button class="task-defer-btn neg" data-tt="defer" data-days="-1">&minus;1d</button><button class="task-defer-btn neg" data-tt="defer" data-days="-7">&minus;1w</button><button class="task-defer-btn neg" data-tt="defer" data-days="-30">&minus;1m</button><button class="task-defer-btn" data-tt="defer" data-days="1">+1d</button><button class="task-defer-btn" data-tt="defer" data-days="7">+1w</button><button class="task-defer-btn" data-tt="defer" data-days="30">+1m</button></div>
     <button class="task-attach" data-tt="attach" title="Attach a file path">&#128206;</button>
     <button class="task-delete" data-tt="delete" title="Delete task">&#10005;</button>`;
@@ -323,7 +313,7 @@ function addTaskCommon(afterId, blockId = null) {
   pushUndo('Add task');
   data.tasks = data.tasks || [];
   const initText = (blockId && blockId !== 'unscheduled') ? ` @${blockId}` : '';
-  const nt = { id: genUniqueId('t_'), text: initText, priority: 'medium', status: 'todo', attachments: [], votes: 0, estimatedMinutes: null, draft: true };
+  const nt = { id: genUniqueId('t_'), text: initText, status: 'todo', attachments: [], votes: 0, draft: true };
   if (afterId) {
     const i = data.tasks.findIndex((t) => t.id === afterId);
     if (i !== -1) data.tasks.splice(i + 1, 0, nt); else data.tasks.push(nt);
@@ -455,13 +445,11 @@ export async function copyTaskListPng() {
   let html = `<div style="font-size:22px;font-weight:700;letter-spacing:-.02em;margin-bottom:6px;">\ud83d\udccb ${escapeHtml(title)}</div>`;
   html += `<div style="font-size:13px;color:${textSec};margin-bottom:22px;">${done}/${tasks.length} tasks completed</div>`;
   tasks.forEach((t) => {
-    const isDone = t.status === 'done', pri = t.priority || 'medium';
-    const priCol = { high: '#d92d2d', medium: '#b8740b', low: '#15a34a' }[pri] || '#6a7280';
-    const metas = [`<span style="color:${priCol};font-weight:700;">${pri.toUpperCase()}</span>`];
+    const isDone = t.status === 'done';
+    const metas = [];
     if (t.votes > 0) metas.push(`<span>\u25b2 ${t.votes}</span>`);
-    if (t.estimatedMinutes) metas.push(`<span>\u23f1 ${t.estimatedMinutes} min</span>`);
     if (t.attachments?.length) metas.push(`<span>\ud83d\udcce ${t.attachments.length}</span>`);
-    html += `<div style="display:flex;gap:12px;padding:11px 0;border-bottom:1px solid ${borderCol};align-items:flex-start;"><div style="font-size:18px;flex-shrink:0;line-height:1.3;">${isDone ? '\u2611' : '\u2610'}</div><div style="flex:1;min-width:0;"><div style="font-size:14px;line-height:1.45;${isDone ? `color:${textSec};text-decoration:line-through;` : ''}word-break:break-word;">${escapeHtml(String(t.text || '(untitled)')).replace(/\n/g, '<br>')}</div><div style="font-size:11px;color:${textSec};margin-top:4px;display:flex;gap:12px;flex-wrap:wrap;">${metas.join('')}</div></div></div>`;
+    html += `<div style="display:flex;gap:12px;padding:11px 0;border-bottom:1px solid ${borderCol};align-items:flex-start;"><div style="font-size:18px;flex-shrink:0;line-height:1.3;">${isDone ? '\u2611' : '\u2610'}</div><div style="flex:1;min-width:0;"><div style="font-size:14px;line-height:1.45;${isDone ? `color:${textSec};text-decoration:line-through;` : ''}word-break:break-word;">${escapeHtml(String(t.text || '(untitled)')).replace(/\n/g, '<br>')}</div>${metas.length ? `<div style="font-size:11px;color:${textSec};margin-top:4px;display:flex;gap:12px;flex-wrap:wrap;">${metas.join('')}</div>` : ''}</div></div>`;
   });
   html += `<div style="font-size:10px;color:${textSec};margin-top:20px;text-align:center;opacity:.6;">Generated ${new Date().toLocaleString()}</div>`;
   card.innerHTML = html;
@@ -476,13 +464,13 @@ function handleBulkTaskAction(kind, value) {
   const data = getCurrentData();
   const ids = Array.from(state.selectedTaskIds);
   if (!ids.length) return;
-  if (kind === 'status' || kind === 'priority') {
-    pushUndo(kind === 'status' ? 'Batch status' : 'Batch priority');
-    (data.tasks || []).forEach((t) => { if (state.selectedTaskIds.has(t.id)) t[kind] = value; });
+  if (kind === 'status') {
+    pushUndo('Batch status');
+    (data.tasks || []).forEach((t) => { if (state.selectedTaskIds.has(t.id)) t.status = value; });
     state.currentDataCache = structuredClone(data);
     saveCurrentData(data);
     renderTaskList(data.tasks);
-    if (kind === 'status') emit('eisen:render');
+    emit('eisen:render');
     return;
   }
   if (kind === 'delete') {
@@ -604,7 +592,7 @@ export function initTasks() {
       if (!task || !item) return;
       currentDraggingTaskId = task.id;
       const eisenPayload = {
-        item: { id: `task_${task.id}`, kind: 'task', sourceId: task.id, title: firstLineOf(task.text).slice(0, 90) || '(untitled task)', detail: task.text || '', priority: task.priority || 'medium' },
+        item: { id: `task_${task.id}`, kind: 'task', sourceId: task.id, title: firstLineOf(task.text).slice(0, 90) || '(untitled task)', detail: task.text || '' },
         origin: 'external', quadKey: null, cellIdx: null
       };
       try {
@@ -797,22 +785,10 @@ export function initTasks() {
       }
       if (kind === 'delete') return deleteTask(state.activeTaskId);
     });
-    tb.addEventListener('input', (e) => {
-      if (!state.activeTaskId || e.target.id !== 'ttEstimated') return;
-      const data = getCurrentData(), t = data.tasks?.find((x) => x.id === state.activeTaskId);
-      if (!t) return;
-      const p = parseFloat(e.target.value);
-      t.estimatedMinutes = (isNaN(p) || p <= 0) ? null : p;
-      state.currentDataCache = structuredClone(data);
-      refreshTaskRowMeta(state.activeTaskId);
-      emit('detail:schedule-save');
-    });
     tb.addEventListener('change', (e) => {
       if (!state.activeTaskId) return;
       if (e.target.id === 'ttTimeblock') moveTaskToPosition(state.activeTaskId, e.target.value, null, null);
-      else if (e.target.id === 'ttEstimated') flushDebounced();
     });
-    tb.addEventListener('keydown', (e) => { if (e.target.id === 'ttEstimated' && e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
     filesEl?.addEventListener('click', (e) => {
       const cb = e.target.closest('.file-path-copy'), rb = e.target.closest('.file-path-remove');
       const pathText = e.target.closest('.file-path-chip')?.querySelector('span')?.textContent?.trim();

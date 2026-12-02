@@ -149,7 +149,7 @@ function copyNotesToClipboard() {
   if (tasks.length) {
     text += `\nTasks (${tasks.filter((t) => t.status === 'done').length}/${tasks.length} done):\n`;
     tasks.forEach((t) => {
-      text += `${t.status === 'done' ? '\u2713' : '\u25cb'} [${(t.priority || 'med').toUpperCase()}] ${t.text || '(empty)'}${t.estimatedMinutes ? ` (${t.estimatedMinutes} min)` : ''}\n`;
+      text += `${t.status === 'done' ? '\u2713' : '\u25cb'} ${t.text || '(empty)'}\n`;
     });
   }
   if (notes) text += `\nNotes:\n${notes}\n`;

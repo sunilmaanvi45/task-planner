@@ -83,8 +83,7 @@ export function getTaskStats(data) {
   const tasks = data?.tasks || [];
   const total = tasks.length;
   const done = tasks.filter((t) => t.status === 'done').length;
-  const high = tasks.filter((t) => t.priority === 'high' && t.status !== 'done').length;
-  return { total, done, pending: total - done, high, rate: total > 0 ? Math.round((done / total) * 100) : 0 };
+  return { total, done, pending: total - done, rate: total > 0 ? Math.round((done / total) * 100) : 0 };
 }
 
 export function renderMarkdown(text) {

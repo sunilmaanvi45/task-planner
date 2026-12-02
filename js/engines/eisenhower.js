@@ -87,7 +87,7 @@ function getEisenSourceItems(ds) {
   return (day?.tasks || []).filter((t) => t.text && t.text.trim()).map((t) => ({
     id: `task_${t.id}`, kind: 'task', sourceId: t.id,
     title: firstLineOf(t.text).slice(0, 90) || '(untitled task)',
-    detail: t.text || '', priority: t.priority || 'medium'
+    detail: t.text || ''
   }));
 }
 
@@ -565,12 +565,8 @@ function openEisenItemPopup(item) {
     } else {
       const raw = String(t.text || '');
       titleEl.textContent = firstLineOf(raw) || '(untitled task)';
-      const pri = t.priority || 'medium';
-      const em = (t.estimatedMinutes === null || t.estimatedMinutes === undefined || t.estimatedMinutes === '') ? null : t.estimatedMinutes;
-      let meta = `<span class="task-meta-pill pri-${pri}">${pri}</span>`;
-      meta += `<span class="eisen-item-popup-kind">${t.status === 'done' ? '\u2611 Done' : '\u2610 Todo'}</span>`;
+      let meta = `<span class="eisen-item-popup-kind">${t.status === 'done' ? '\u2611 Done' : '\u2610 Todo'}</span>`;
       if (t.votes > 0) meta += `<span class="task-meta-pill" title="Votes">\u25b2 ${t.votes}</span>`;
-      if (em !== null) meta += `<span class="task-meta-pill" title="Estimated minutes">\u23f1 ${em}m</span>`;
       if (f?.dateStr) meta += `<span class="eisen-item-popup-kind">\ud83d\udcc5 ${escapeHtml(getShortDate(f.dateStr))}</span>`;
       const files = t.attachments?.length ? `<div class="eisen-item-popup-files">${t.attachments.map((p) => `<div class="file-path-chip"><span>${escapeHtml(p)}</span><button type="button" class="file-path-copy" data-copy-path="${escapeHtml(p)}" title="Copy path">\ud83d\udccb</button></div>`).join('')}</div>` : '';
       bodyEl.innerHTML = `<div class="eisen-item-popup-meta">${meta}</div><div class="eisen-item-popup-text">${renderMarkdown(raw)}</div>${files}`;
@@ -604,7 +600,7 @@ function setupDropZone(zoneEl, tq, tc) {
       const newTag = eisenTagFilter.size === 1 ? [...eisenTagFilter][0] : ((item.tag && TAG_META[item.tag]) ? item.tag : DEFAULT_TAG);
       const ex = q.items.find((x) => x.id === item.id);
       if (ex) { ex.sub = newSub; if (eisenTagFilter.size === 1) ex.tag = newTag; }
-      else q.items.push({ id: item.id, kind: item.kind, sourceId: item.sourceId, title: firstLineOf(item.title).slice(0, 90) || '(untitled task)', detail: item.detail || '', priority: item.priority || 'medium', type: item.type || null, tag: newTag, sub: newSub });
+      else q.items.push({ id: item.id, kind: item.kind, sourceId: item.sourceId, title: firstLineOf(item.title).slice(0, 90) || '(untitled task)', detail: item.detail || '', type: item.type || null, tag: newTag, sub: newSub });
     }
     saveEisenData(eisenDateStr, data);
     eisenDragPayload = null;
@@ -930,7 +926,7 @@ export function initEisenhower() {
         const it = byId.get(id); if (!it) return;
         const ex = q.items.find((x) => x.id === id);
         if (ex) { ex.sub = newSub; ex.tag = newTag; }
-        else q.items.push({ id: it.id, kind: it.kind, sourceId: it.sourceId, title: firstLineOf(it.title).slice(0, 90) || '(untitled task)', detail: it.detail || '', priority: it.priority || 'medium', type: null, tag: newTag, sub: newSub });
+        else q.items.push({ id: it.id, kind: it.kind, sourceId: it.sourceId, title: firstLineOf(it.title).slice(0, 90) || '(untitled task)', detail: it.detail || '', type: null, tag: newTag, sub: newSub });
       });
       saveEisenData(eisenDateStr, d); state.selectedEisenSourceIds.clear(); renderEisen(); emit('cell:update', { dateStr: eisenDateStr });
       return;

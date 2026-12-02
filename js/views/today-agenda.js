@@ -73,7 +73,7 @@ export function openTodayAgendaModal() {
           <div class="today-agenda-card-head"><span class="today-agenda-card-title">&#9745; Tasks</span><span class="today-agenda-card-count">${doneTasks}/${tasks.length} Done</span></div>
           <div class="today-agenda-list">${tasks.length ? tasks.map((t) => {
             const done = t.status === 'done';
-            return `<div class="today-agenda-item-row"><div class="today-agenda-item-left"><input type="checkbox" class="agenda-task-chk" data-task-id="${escapeHtml(t.id)}" ${done ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;"><span class="today-agenda-item-text ${done ? 'done' : ''}">${escapeHtml(t.text || '(Untitled task)')}</span></div><div style="display:flex;gap:6px;flex-shrink:0;"><span class="task-meta-pill">${(t.priority || 'med').toUpperCase()}</span>${t.estimatedMinutes ? `<span class="task-meta-pill">&#9201; ${t.estimatedMinutes}m</span>` : ''}</div></div>`;
+            return `<div class="today-agenda-item-row"><div class="today-agenda-item-left"><input type="checkbox" class="agenda-task-chk" data-task-id="${escapeHtml(t.id)}" ${done ? 'checked' : ''} style="width:16px;height:16px;cursor:pointer;"><span class="today-agenda-item-text ${done ? 'done' : ''}">${escapeHtml(t.text || '(Untitled task)')}</span></div></div>`;
           }).join('') : '<div class="today-agenda-empty">No tasks scheduled for today.</div>'}</div>
         </div>
         <div class="today-agenda-card">
