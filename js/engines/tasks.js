@@ -593,8 +593,13 @@ export function initTasks() {
         const wrap = item.querySelector('.task-text-wrap');
         const ta = wrap?.querySelector('.task-text');
         if (ta) {
-          wrap.classList.add('editing'); ta.focus(); autoResizeTextarea(ta);
-          try { const l = ta.value.length; ta.setSelectionRange(l, l); } catch {}
+          const alreadyEditing = wrap.classList.contains('editing') && document.activeElement === ta;
+          wrap.classList.add('editing');
+          if (!alreadyEditing) {
+            ta.focus();
+            autoResizeTextarea(ta);
+            try { const l = ta.value.length; ta.setSelectionRange(l, l); } catch {}
+          }
         }
       }
     });

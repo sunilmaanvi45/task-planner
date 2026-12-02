@@ -121,6 +121,12 @@ export const PopManager = {
     menuEl.style.left = `${left}px`;
     this.active = { menuEl, anchorEl, onClose };
   },
+  isOpen() {
+    return Boolean(this.active);
+  },
+  closeCurrent() {
+    this.hide();
+  },
   hide() {
     if (!this.active) return;
     const { menuEl, onClose } = this.active;
