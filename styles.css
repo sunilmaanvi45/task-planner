@@ -349,6 +349,7 @@
  .learnings-active-section{margin-bottom:var(--sp-3)}
  .learnings-active-title{font-size:var(--fs-2xs);font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:var(--accent);margin-bottom:var(--sp-2);display:flex;align-items:center;gap:var(--sp-2)}
  .learning-vote-group{display:flex;align-items:center;gap:1px;flex-shrink:0;margin-left:auto}
+ .learning-modal-srs .learning-vote-group{margin-left:0}
  .learning-select-box{position:absolute;top:4px;left:4px;width:15px;height:15px;border-radius:50%;border:1.5px solid var(--border-strong);background:var(--card-bg);cursor:pointer;z-index:3;opacity:.5;padding:0;transition:opacity var(--dur-fast) var(--ease-in-out),background-color var(--dur-fast) var(--ease-in-out),border-color var(--dur-fast) var(--ease-in-out),transform var(--dur-fast) var(--ease-spring)}
  .learning-tile:hover .learning-select-box,.learning-tile.selected .learning-select-box,.learning-select-box:focus-visible{opacity:1}
  .learning-select-box:hover{border-color:var(--accent);transform:scale(1.12)}
@@ -581,8 +582,8 @@
  .task-toolbar-title{font-size:var(--fs-sm);font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;letter-spacing:-.005em}
  .task-toolbar-title.empty{color:var(--text-secondary);font-weight:500;font-style:italic}
  .task-toolbar-actions{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center}
- .task-toolbar-actions .task-vote-btn{width:22px;height:22px;font-size:.7rem}
- .task-toolbar-actions .task-vote-input{width:36px;height:22px;font-size:.68rem}
+ .task-toolbar-actions .task-vote-btn,.learning-modal-srs .task-vote-btn{width:22px;height:22px;font-size:.7rem}
+ .task-toolbar-actions .task-vote-input,.learning-modal-srs .task-vote-input{width:36px;height:22px;font-size:.68rem}
  .task-toolbar-actions .task-defer-group{max-width:none}
  .task-toolbar-actions .task-defer-btn{padding:3px 6px;font-size:.55rem}
  .task-toolbar-actions .task-attach,.task-toolbar-actions .task-delete{width:26px;height:26px;border:1px solid var(--border);background:var(--card-bg);font-size:.8rem}
