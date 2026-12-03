@@ -2465,6 +2465,17 @@ export function renderLearningsToolbar() {
   actionsEl.innerHTML = `<button class="task-toolbar-btn" data-lt="bulk-select-all">&#9745; Select All</button>${renderVoteGroupHtml('ltVotes', l.votes, { upAttr: 'data-lt="vote-up"', downAttr: 'data-lt="vote-down"' })}<div class="learning-duration-group" style="display:inline-flex;align-items:center;gap:3px;" title="Duration in minutes"><span style="font-size:var(--fs-2xs);color:var(--text-secondary);font-weight:700;">&#9201;</span><input type="number" class="task-vote-input" id="ltDuration" min="1" step="1" placeholder="min" value="${l.duration || ''}" style="width:48px;"></div><span class="srs-badge srs-${srs.status}">${srs.label}</span>${!l.completed ? renderDeferGroupHtml('learningSingleDeferMult', 'lt="defer"', state.currentLearningDeferMult) : ''}<button class="task-toolbar-btn" data-lt="edit">&#9998; Edit</button>${!l.completed ? '<button class="task-toolbar-btn success" data-lt="done">&#10003; Done</button>' : ''}<button type="button" class="task-toolbar-btn learning-bulk-deck-btn" data-lt="bulk-deck">&#128218; Deck &#9662;</button><button class="task-toolbar-btn danger" data-lt="delete">&#128465; Delete</button><button class="task-toolbar-btn" data-lt="bulk-clear">&#10005; Clear</button>${durBadge}`;
 }
 
+function countPendingByDeck(items, allDecks) {
+  const counts = {}; let undecked = 0, total = 0;
+  for (const l of items) {
+    if (l?.completed) continue;
+    total++;
+    const d = l?.deck ? String(l.deck).trim() : '';
+    if (d) { const m = allDecks.find((x) => x.toLowerCase() === d.toLowerCase()) || d; counts[m] = (counts[m] || 0) + 1; } else undecked++;
+  }
+  return { counts, undecked, total };
+}
+
 export function renderLearningsSection() {
   let learnings = [];
   const isSearching = learningsSearchQuery.trim().length > 0;
@@ -2478,18 +2489,14 @@ export function renderLearningsSection() {
   }
   const allDecks = getAllDecks();
   if (state.deckFilter && state.deckFilter !== '__none__' && !allDecks.includes(state.deckFilter)) state.deckFilter = '';
-  const deckCounts = {}; let undeckedCount = 0;
-  learnings.forEach((l) => {
-    const d = l?.deck ? String(l.deck).trim() : '';
-    if (d) { const m = allDecks.find((x) => x.toLowerCase() === d.toLowerCase()) || d; deckCounts[m] = (deckCounts[m] || 0) + 1; } else undeckedCount++;
-  });
+  const { counts: deckCounts, undecked: undeckedCount, total: pendingTotal } = countPendingByDeck(learnings, allDecks);
   const deckSel = document.getElementById('deckFilterSelect');
   if (deckSel) {
     const usage = getDeckUsageMap();
     const entries = [...allDecks.map((d) => ({ value: d, label: `&#128218; ${escapeHtml(d)}`, count: deckCounts[d] || 0, usage: usage[d.toLowerCase()] || 0, isNone: false })),
       { value: '__none__', label: '&#8212; No deck &#8212;', count: undeckedCount, usage: -1, isNone: true }]
       .sort((a, b) => (b.count - a.count) || (b.usage - a.usage) || (a.isNone ? 1 : -1) - (b.isNone ? 1 : -1) || a.value.localeCompare(b.value));
-    deckSel.innerHTML = `<option value="">&#128218; All decks (${learnings.length})</option>` + entries.map((i) => `<option value="${escapeHtml(i.value)}"${i.value === state.deckFilter ? ' selected' : ''}>${i.label} (${i.count})</option>`).join('');
+    deckSel.innerHTML = `<option value="">&#128218; All decks (${pendingTotal})</option>` + entries.map((i) => `<option value="${escapeHtml(i.value)}"${i.value === state.deckFilter ? ' selected' : ''}>${i.label} (${i.count})</option>`).join('');
     deckSel.classList.toggle('active', state.deckFilter !== '');
   }
   if (state.deckFilter === '__none__') learnings = learnings.filter((l) => !l.deck || !String(l.deck).trim());
@@ -2549,7 +2556,7 @@ function openDeckPickerMenu(btnEl, learningId, sourceDate, bulkKeys) {
   const commonPrev = (prevDecks.every((p, i) => p !== null && p.toLowerCase() !== curDecks[i].toLowerCase()) && prevDecks.every((p) => p.toLowerCase() === prevDecks[0].toLowerCase())) ? prevDecks[0] : null;
   const allDecks = getAllDecks(), usage = getDeckUsageMap(), sortedDecks = allDecks.slice().sort((a, b) => ((usage[b.toLowerCase()] || 0) - (usage[a.toLowerCase()] || 0)) || a.localeCompare(b));
   const countSource = (!isBulk && sDate) ? (getData(sDate)?.learnings || []) : (state.selectionMode === 'daily' && state.selectedDateStr ? getLearningsDueForDate(state.selectedDateStr) : []);
-  const dayCounts = {}; countSource.forEach((l) => { const d = l?.deck ? String(l.deck).trim() : ''; if (d) { const m = allDecks.find((x) => x.toLowerCase() === d.toLowerCase()) || d; dayCounts[m] = (dayCounts[m] || 0) + 1; } });
+  const { counts: dayCounts } = countPendingByDeck(countSource, allDecks);
   let html = commonPrev !== null ? `<div class="deck-picker-revert-row"><button type="button" class="deck-picker-revert-btn" data-revert-deck="${escapeHtml(commonPrev)}"><span style="margin-right:4px;">&#8592;</span> Switch ${isBulk && targets.length > 1 ? 'all ' : ''}back to <strong>${escapeHtml(commonPrev || 'No deck')}</strong></button></div><div class="deck-picker-divider"></div>` : '';
   html += sortedDecks.length ? sortedDecks.map((d) => {
     const allC = commonCur !== null && d.toLowerCase() === commonCur.toLowerCase(), someC = !allC && presentLower.has(d.toLowerCase());
