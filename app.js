@@ -916,16 +916,28 @@ export function pruneEisenItemsBatch(kind, targetDateById) {
       for (const qk of QUADRANT_KEYS) {
         const q = data.quadrants[qk];
         if (!Array.isArray(q?.items)) continue;
-        const prev = q.items.length;
-        q.items = q.items.filter((it) => {
-          if (!it) return false;
+        const nextItems = [];
+        for (const it of q.items) {
+          if (!it) { mod = true; continue; }
+          if (it.kind === 'batch' && (!kind || kind === 'task')) {
+            const orig = Array.isArray(it.sourceIds) ? it.sourceIds.map(String) : [];
+            const kept = orig.filter((sid) => {
+              if (!targetDateById.has(sid)) return true;
+              const allowed = targetDateById.get(sid);
+              return allowed ? allowed === ds : false;
+            });
+            if (kept.length !== orig.length) mod = true;
+            if (kept.length) nextItems.push(kept.length === orig.length ? it : { ...it, sourceIds: kept });
+            else mod = true;
+            continue;
+          }
           const sid = String(it.sourceId || '');
           const matchedId = chipIds.has(it.id) ? (it.sourceId || it.id) : (sid && chipIds.has(sid) && (!kind || it.kind === kind) ? sid : null);
-          if (!matchedId) return true;
+          if (!matchedId) { nextItems.push(it); continue; }
           const allowed = targetDateById.get(matchedId) ?? targetDateById.get(String(matchedId));
-          return allowed ? allowed === ds : false;
-        });
-        if (q.items.length !== prev) mod = true;
+          if (allowed ? allowed === ds : false) nextItems.push(it); else mod = true;
+        }
+        q.items = nextItems;
       }
       if (mod) {
         appStorage.setItem(k, JSON.stringify(data));
@@ -1164,11 +1176,13 @@ export function deferTask(taskId, days) {
   emit('data:mutated', { dates: [state.selectedDateStr, targetDs], reason: 'defer-task' });
 }
 
-const isUndoKey = (k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX) || k.startsWith(KEYS.EISEN_PREFIX) || k.startsWith(KEYS.PJ_PREFIX) || k === KEYS.CONTACTS || k === KEYS.PEOPLE_META;
+const isUndoKey = (k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX) || k.startsWith(KEYS.EISEN_PREFIX) || k.startsWith(KEYS.PJ_PREFIX) || k.startsWith('tsk_') || k.startsWith('lrn_') || k.startsWith('note_') || k === KEYS.TASK_LOCATIONS || k === KEYS.DELETED_TASK_IDS || k === KEYS.CONTACTS || k === KEYS.PEOPLE_META;
 function captureAllState() { const s = {}; for (const k of appStorage.keys()) if (isUndoKey(k)) s[k] = appStorage.getItem(k); return s; }
 function restoreAllState(s) {
   appStorage.keys().filter(isUndoKey).forEach((k) => appStorage.removeItem(k));
   Object.entries(s).forEach(([k, v]) => { if (v !== null && v !== undefined) appStorage.setItem(k, v); });
+  cachedTaskLocRaw = null; cachedTaskLocMap = null; dateToTasksIndex = null;
+  cachedDelRaw = null; cachedDelMap = null;
   state.currentDataCache = null; state.selectedTaskIds.clear(); state.selectedLearningKeys.clear();
   state.selectedEisenIds.clear(); state.selectedEisenSourceIds.clear(); state.activeTaskId = null; state.isUpdatingFromCode = true;
   emit('undo:restored');
@@ -1480,10 +1494,22 @@ export function getEisenData(ds) {
   QUADRANT_KEYS.forEach((k) => {
     const q = (d.quadrants[k] && typeof d.quadrants[k] === 'object') ? d.quadrants[k] : {};
     if (!Array.isArray(q.items)) q.items = [];
-    const prev = q.items.length;
-    q.items = q.items.filter((it) => it?.id && it.kind !== 'learning' && !String(it.id).startsWith('learn_') &&
-      (validIds.has(it.id) || (it.sourceId && (validIds.has(String(it.sourceId)) || validIds.has(`${it.kind}_${it.sourceId}`)))));
-    if (q.items.length !== prev) prunedAny = true;
+    const clean = [];
+    for (const it of q.items) {
+      if (!it?.id || it.kind === 'learning' || String(it.id).startsWith('learn_')) { prunedAny = true; continue; }
+      if (it.kind === 'batch') {
+        const origIds = Array.isArray(it.sourceIds) ? it.sourceIds.map(String) : [];
+        const seen = new Set();
+        const kept = origIds.filter((sid) => !seen.has(sid) && validIds.has(sid) && (seen.add(sid), true));
+        if (!kept.length) { prunedAny = true; continue; }
+        if (kept.length !== origIds.length) { it.sourceIds = kept; prunedAny = true; }
+        clean.push(it);
+        continue;
+      }
+      if (validIds.has(it.id) || (it.sourceId && (validIds.has(String(it.sourceId)) || validIds.has(`${it.kind}_${it.sourceId}`)))) clean.push(it);
+      else prunedAny = true;
+    }
+    q.items = clean;
     q.items.forEach((it) => { if (![0, 1, 2, 3].includes(it.sub)) it.sub = null; if (!it.tag || !TAG_META[it.tag] || it.tag === 'learn') { it.tag = 'nothing'; prunedAny = true; } });
     q.label = tpl.quadrants[k].label; q.sub = { labels: tpl.quadrants[k].subLabels.slice() }; delete q._labelCustom;
     d.quadrants[k] = q;
@@ -1513,7 +1539,10 @@ function computeEisenCountsMap(y, m, monthData, onlyDate = null) {
     if (!data?.quadrants) continue;
     const doneSet = new Set(((monthData?.[ds] || getData(ds))?.tasks || []).filter((t) => t.status === 'done').map((t) => t.id));
     const c = [0, 0, 0, 0];
-    QUADRANT_KEYS.forEach((k, idx) => (data.quadrants[k]?.items || []).forEach((it) => { if (it?.kind === 'task' && !doneSet.has(it.sourceId)) c[idx]++; }));
+    QUADRANT_KEYS.forEach((k, idx) => (data.quadrants[k]?.items || []).forEach((it) => {
+      if (it?.kind === 'task' && !doneSet.has(it.sourceId)) c[idx]++;
+      else if (it?.kind === 'batch' && Array.isArray(it.sourceIds) && it.sourceIds.some((sid) => !doneSet.has(sid))) c[idx]++;
+    }));
     if (c[0] + c[1] + c[2] + c[3] > 0) map[ds] = c;
   }
   return map;

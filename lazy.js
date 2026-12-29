@@ -519,29 +519,78 @@ export function openHabitManageModal(hOrName) {
 // 4. EISENHOWER MATRIX MODAL
 // ============================================================================
 let eisenDateStr = null, eisenView = 'main', eisenDragPayload = null, eisenSortTimeout = null;
-let eisenTagEditingIds = new Set(), eisenTagFilter = new Set(['work']), eisenSubFilter = new Set(['0']);
+let eisenTagEditingIds = new Set(), expandedEisenBatchIds = new Set(), eisenBatchComposing = false, eisenTagFilter = new Set(['work']), eisenSubFilter = new Set(['0']);
 let eisenShowCompleted = false, eisenJustStartMode = false, activeEisenPresetId = null, eisenDataCurrent = null, eisenDayCache = undefined;
 let justStartSaveTimer = null, pendingJustStartSave = null;
 const FREQ_INT = { daily: 1, alternate: 2, gap2: 3, weekly: 7 };
 const getEisenDayData = () => (eisenDateStr && eisenDayCache === undefined ? (eisenDayCache = getData(eisenDateStr)) : eisenDayCache);
 const getEisenSrcItems = (ds) => (ds ? (getData(ds)?.tasks || []).filter((t) => t.text?.trim()).map((t) => ({ id: `task_${t.id}`, kind: 'task', sourceId: t.id, title: firstLineOf(t.text).slice(0, 90) || '(untitled task)', detail: t.text || '' })) : []);
-const getSrcMeta = (item) => { if (!item?.sourceId || item.kind !== 'task') return { votes: 0, done: false }; const t = getEisenDayData()?.tasks?.find((x) => x.id === item.sourceId); return t ? { votes: t.votes || 0, done: t.status === 'done' } : { votes: 0, done: false }; };
+const getBatchMembers = (item) => {
+  const byId = new Map((getEisenDayData()?.tasks || []).map((t) => [t.id, t]));
+  return (Array.isArray(item?.sourceIds) ? item.sourceIds : []).map((sid) => ({ sid, task: byId.get(sid) || null })).filter((m) => m.task?.text?.trim());
+};
+const getDefaultBatchTitle = (tasks, fallback = 'Batch task') => {
+  const first = firstLineOf(tasks?.[0]?.text || tasks?.[0]?.title || '').trim();
+  if (!first) return fallback;
+  return tasks.length > 1 ? `${first.slice(0, 56)} (+${tasks.length - 1})` : first.slice(0, 90);
+};
+const getSrcMeta = (item) => {
+  if (item?.kind === 'batch') {
+    const ms = getBatchMembers(item);
+    let doneCount = 0, maxVotes = 0;
+    ms.forEach(({ task }) => { if (task.status === 'done') doneCount++; if ((task.votes || 0) > maxVotes) maxVotes = task.votes || 0; });
+    return { votes: maxVotes, done: ms.length > 0 && doneCount === ms.length, doneCount, totalCount: ms.length };
+  }
+  if (!item?.sourceId || item.kind !== 'task') return { votes: 0, done: false };
+  const t = getEisenDayData()?.tasks?.find((x) => x.id === item.sourceId);
+  return t ? { votes: t.votes || 0, done: t.status === 'done' } : { votes: 0, done: false };
+};
+const setDayTasksDone = (ds, sourceIds, makeDone) => {
+  if (!ds || !sourceIds?.length) return false;
+  const day = structuredClone(getData(ds)); if (!day?.tasks) return false;
+  const idSet = new Set(sourceIds.map(String)); let changed = false;
+  day.tasks.forEach((t) => { if (idSet.has(t.id)) { t.status = makeDone ? 'done' : 'todo'; t.updatedAt = Date.now(); changed = true; } });
+  if (changed) { saveData(ds, day); state.currentDataCache = null; emit('data:mutated', { source: 'eisen', dates: [ds] }); emit('cell:update', { dateStr: ds, pop: true }); }
+  return changed;
+};
+const makeSingleChipPayload = (task, sub, tag) => ({
+  id: `task_${task.id}`, kind: 'task', sourceId: task.id,
+  title: firstLineOf(task.text).slice(0, 90) || '(untitled task)', detail: task.text || '',
+  type: null, tag: TAG_META[tag] ? tag : 'nothing', sub: sub ?? null
+});
+const unbatchEisenItem = (ds, d, qk, batchId) => {
+  const q = d?.quadrants?.[qk]; if (!q) return 0;
+  const idx = q.items.findIndex((x) => x.id === batchId && x.kind === 'batch'); if (idx === -1) return 0;
+  const [batch] = q.items.splice(idx, 1), day = getData(ds), byId = new Map((day?.tasks || []).map((t) => [t.id, t]));
+  const existing = new Set(); QUADRANT_KEYS.forEach((k) => d.quadrants[k].items.forEach((x) => existing.add(x.id)));
+  const added = [];
+  (batch.sourceIds || []).forEach((sid) => {
+    const t = byId.get(sid); if (!t || existing.has(`task_${sid}`)) return;
+    existing.add(`task_${sid}`);
+    added.push(makeSingleChipPayload(t, batch.sub, batch.tag));
+  });
+  q.items.splice(idx, 0, ...added);
+  expandedEisenBatchIds.delete(batchId);
+  return added.length;
+};
 const getPresets = () => { try { const p = JSON.parse(appStorage.getItem(KEYS.EISEN_PRESETS) || 'null'); if (Array.isArray(p) && p.length) return p; } catch {} return structuredClone(DEFAULT_BUILTIN_PRESETS); };
 const savePresets = (ps) => { try { appStorage.setItem(KEYS.EISEN_PRESETS, JSON.stringify(ps)); } catch {} };
 const flushJustStart = () => { clearTimeout(justStartSaveTimer); justStartSaveTimer = null; if (!pendingJustStartSave) return; const { itemId, text } = pendingJustStartSave; pendingJustStartSave = null; if (eisenDateStr && itemId && eisenDataCurrent) { eisenDataCurrent.justStart ||= {}; if (String(text ?? '')) eisenDataCurrent.justStart[itemId] = String(text); else delete eisenDataCurrent.justStart[itemId]; saveEisenData(eisenDateStr, eisenDataCurrent); } };
-export function clearAllEisenSelections() { state.selectedEisenIds.clear(); state.selectedEisenSourceIds.clear(); document.querySelectorAll('.eisen-chip.selected,.chip-select-box.selected').forEach((n) => n.classList.remove('selected')); renderEisenSelectionBar(); renderEisenInboxBar(); }
+export function clearAllEisenSelections() { eisenBatchComposing = false; state.selectedEisenIds.clear(); state.selectedEisenSourceIds.clear(); document.querySelectorAll('.eisen-chip.selected,.chip-select-box.selected').forEach((n) => n.classList.remove('selected')); renderEisenSelectionBar(); renderEisenInboxBar(); }
 
 function renderEisenInboxBar() {
   const bar = document.getElementById('eisenInboxBar'); if (!bar) return;
   const n = state.selectedEisenSourceIds.size; if (!n) { bar.classList.remove('visible'); bar.innerHTML = ''; return; }
   bar.classList.add('visible'); const tpl = getEisenLabelTemplate();
-  bar.innerHTML = `<div class="eisen-inbox-bar-title">\ud83d\udce5 ${n} selected \u2192 move to</div><div class="eisen-inbox-bar-quads">${QUADRANT_KEYS.map((k) => `<button type="button" class="eisen-inbox-quad-btn" data-inbox-quad="${k}">${escapeHtml(tpl.quadrants[k].label)}</button>`).join('')}</div><button type="button" class="eisen-inbox-clear" data-inbox-clear="1">&#10005; Clear selection</button>`;
+  bar.innerHTML = `<div class="eisen-inbox-bar-title">\ud83d\udce5 ${n} selected \u2192 move to</div>${n >= 2 ? '<label class="eisen-inbox-batch-opt"><input type="checkbox" id="eisenInboxBatchChk"> <span>Tie as 1 batch task</span></label>' : ''}<div class="eisen-inbox-bar-quads">${QUADRANT_KEYS.map((k) => `<button type="button" class="eisen-inbox-quad-btn" data-inbox-quad="${k}">${escapeHtml(tpl.quadrants[k].label)}</button>`).join('')}</div><button type="button" class="eisen-inbox-clear" data-inbox-clear="1">&#10005; Clear selection</button>`;
 }
 function renderEisenSelectionBar() {
   const bar = document.getElementById('eisenSelectionBar'); if (!bar) return;
-  const n = state.selectedEisenIds.size; if (!n) { bar.classList.remove('visible'); bar.innerHTML = ''; return; }
+  const n = state.selectedEisenIds.size; if (!n) { eisenBatchComposing = false; bar.classList.remove('visible'); bar.innerHTML = ''; return; }
   bar.classList.add('visible'); const tpl = getEisenLabelTemplate(), refQ = (eisenView !== 'main' && eisenDataCurrent?.quadrants?.[eisenView]) ? eisenView : 'do_now', labels = eisenDataCurrent?.quadrants?.[refQ]?.sub?.labels || DEFAULT_SUB_LABELS;
-  bar.innerHTML = `<span class="eisen-selection-count">&#9745; ${n} item${n === 1 ? '' : 's'} selected</span><button type="button" class="eisen-sel-btn" data-esel="select-all">&#9745; Select All</button><button type="button" class="eisen-sel-btn success" data-esel="done">&#10003; Done</button><button type="button" class="eisen-sel-btn" data-esel="todo">&#9675; Todo</button><select class="eisen-sel-select" data-esel-select="tag"><option value="">\ud83c\udff7 Set tag\u2026</option>${EISEN_TAGS.map((t) => `<option value="${t}">${TAG_META[t].icon} ${escapeHtml(TAG_META[t].label)}</option>`).join('')}</select><select class="eisen-sel-select" data-esel-select="sub"><option value="">\ud83d\udccc Set status\u2026</option>${[0, 1, 2, 3].map((i) => `<option value="${i}">${escapeHtml(labels[i] || DEFAULT_SUB_LABELS[i])}</option>`).join('')}<option value="none">\u2014 Unassigned \u2014</option></select><select class="eisen-sel-select" data-esel-select="quad"><option value="">\ud83e\udde9 Move to quadrant\u2026</option>${QUADRANT_KEYS.map((k) => `<option value="${k}">${escapeHtml(tpl.quadrants[k].label)}</option>`).join('')}</select><button type="button" class="eisen-sel-btn" data-esel="move-date">&#128197; Move to date\u2026</button><button type="button" class="eisen-sel-btn danger" data-esel="remove">&#128465; Remove</button><button type="button" class="eisen-sel-btn" data-esel="clear">&#10005; Clear</button>`;
+  const hasSelectedBatch = Array.from(state.selectedEisenIds).some((k) => k.startsWith('batch_'));
+  const composeHTML = eisenBatchComposing ? `<form class="eisen-batch-compose" id="eisenBatchCompose"><input type="text" class="eisen-batch-title-input" id="eisenBatchTitleInput" placeholder="Batch title (optional, Enter to tie)..." maxlength="90"><button type="submit" class="eisen-sel-btn success">&#10003; Create Batch</button><button type="button" class="eisen-sel-btn" data-esel="batch-cancel">&#10005;</button></form>` : '';
+  bar.innerHTML = `<div class="eisen-selection-row"><span class="eisen-selection-count">&#9745; ${n} item${n === 1 ? '' : 's'} selected</span><button type="button" class="eisen-sel-btn" data-esel="select-all">&#9745; Select All</button><button type="button" class="eisen-sel-btn success" data-esel="done">&#10003; Done</button><button type="button" class="eisen-sel-btn" data-esel="todo">&#9675; Todo</button>${n >= 2 ? '<button type="button" class="eisen-sel-btn batch" data-esel="batch">&#128279; Tie as Batch</button>' : ''}${hasSelectedBatch ? '<button type="button" class="eisen-sel-btn" data-esel="unbatch">&#128275; Unbatch</button>' : ''}<select class="eisen-sel-select" data-esel-select="tag"><option value="">\ud83c\udff7 Set tag\u2026</option>${EISEN_TAGS.map((t) => `<option value="${t}">${TAG_META[t].icon} ${escapeHtml(TAG_META[t].label)}</option>`).join('')}</select><select class="eisen-sel-select" data-esel-select="sub"><option value="">\ud83d\udccc Set status\u2026</option>${[0, 1, 2, 3].map((i) => `<option value="${i}">${escapeHtml(labels[i] || DEFAULT_SUB_LABELS[i])}</option>`).join('')}<option value="none">\u2014 Unassigned \u2014</option></select><select class="eisen-sel-select" data-esel-select="quad"><option value="">\ud83e\udde9 Move to quadrant\u2026</option>${QUADRANT_KEYS.map((k) => `<option value="${k}">${escapeHtml(tpl.quadrants[k].label)}</option>`).join('')}</select><button type="button" class="eisen-sel-btn" data-esel="move-date">&#128197; Move to date\u2026</button><button type="button" class="eisen-sel-btn danger" data-esel="remove">&#128465; Remove</button><button type="button" class="eisen-sel-btn" data-esel="clear">&#10005; Clear</button></div>${composeHTML}`;
 }
 
 function renderEisen() {
@@ -582,22 +631,31 @@ function renderEisen() {
     return (mb.votes - ma.votes) || (sr(b.sub) - sr(a.sub)) || ((TAG_RANK[b.tag] ?? 0) - (TAG_RANK[a.tag] ?? 0)) || (a.title || '').localeCompare(b.title || '') || String(a.id).localeCompare(String(b.id));
   });
   const buildChip = (item, origin, qk, ci) => {
-    const chip = document.createElement('div'), smeta = getSrcMeta(item), isSel = origin === 'quadrant' ? state.selectedEisenIds.has(`${item.id}|${qk}`) : state.selectedEisenSourceIds.has(item.id);
-    chip.className = `eisen-chip${smeta.done ? ' chip-done' : ''}${isSel ? ' selected' : ''}`; chip.draggable = true; chip.dataset.itemId = item.id; chip.dataset.origin = origin;
+    const chip = document.createElement('div'), isBatch = item.kind === 'batch', smeta = getSrcMeta(item), isSel = origin === 'quadrant' ? state.selectedEisenIds.has(`${item.id}|${qk}`) : state.selectedEisenSourceIds.has(item.id);
+    const members = isBatch ? getBatchMembers(item) : [], isExp = isBatch && origin === 'quadrant' && expandedEisenBatchIds.has(item.id);
+    chip.className = `eisen-chip${isBatch ? ' is-batch' : ''}${smeta.done ? ' chip-done' : ''}${isSel ? ' selected' : ''}`; chip.draggable = true; chip.dataset.itemId = item.id; chip.dataset.origin = origin;
     if (qk) chip.dataset.quad = qk; if (ci != null) chip.dataset.cell = String(ci);
-    const t = getEisenDayData()?.tasks?.find((x) => x.id === item.sourceId), title = (t?.text?.trim() ? firstLineOf(t.text) : firstLineOf(item.title)) || '(untitled task)';
+    const t = !isBatch ? getEisenDayData()?.tasks?.find((x) => x.id === item.sourceId) : null;
+    const title = isBatch ? (firstLineOf(item.title) || getDefaultBatchTitle(members.map((m) => m.task))) : ((t?.text?.trim() ? firstLineOf(t.text) : firstLineOf(item.title)) || '(untitled task)');
     const tk = (item.tag && TAG_META[item.tag]) ? item.tag : 'nothing', subTag = (origin === 'quadrant' && item.sub != null) ? `<span class="chip-sub">${escapeHtml(data.quadrants[qk]?.sub?.labels?.[item.sub] || '')}</span>` : '';
     const tagPill = origin === 'quadrant' ? `<span class="chip-tag" data-tag="${tk}"><button type="button" class="chip-tag-btn" data-tag-dir="-1" title="Previous">&#8249;</button><span class="chip-tag-label"><span class="chip-tag-icon">${TAG_META[tk].icon}</span><span class="chip-tag-name">${TAG_META[tk].label}</span></span><button type="button" class="chip-tag-btn" data-tag-dir="1" title="Next">&#8250;</button></span>` : '';
+    const batchPill = (isBatch && origin === 'quadrant') ? `<button type="button" class="chip-batch-toggle${isExp ? ' expanded' : ''}" title="${isExp ? 'Collapse batch tasks' : 'Expand batch tasks'}">${isExp ? '&#9662;' : '&#9656;'} ${smeta.doneCount}/${smeta.totalCount}</button>` : '';
     const titleHTML = eisenJustStartMode ? `<textarea class="chip-title-input" rows="1" placeholder="${escapeHtml(title.slice(0, 90))}" data-just-start-id="${escapeHtml(item.id)}" spellcheck="false">${escapeHtml((data.justStart && data.justStart[item.id]) || '')}</textarea>` : `<span class="chip-title" title="${escapeHtml(title)}">${escapeHtml(title.slice(0, 90))}</span>`;
-    chip.innerHTML = `<div class="eisen-chip-main"><div class="chip-select-box${isSel ? ' selected' : ''}" ${origin === 'quadrant' ? `data-select-chip-id="${item.id}" data-select-chip-quad="${qk}"` : `data-select-inbox-id="${item.id}"`}></div><button type="button" class="chip-done-box${smeta.done ? ' checked' : ''}">${smeta.done ? '&#10003;' : ''}</button><span class="chip-kind">\ud83d\udccb</span>${titleHTML}${origin === 'quadrant' ? '<button type="button" class="chip-remove" title="Remove">&#10005;</button>' : ''}</div>${(subTag || tagPill) ? `<div class="eisen-chip-tags">${subTag}${tagPill}</div>` : ''}`;
+    const batchListHTML = isExp ? `<div class="eisen-batch-list">${members.map(({ sid, task }) => {
+      const mDone = task.status === 'done', mTitle = firstLineOf(task.text).slice(0, 90) || '(untitled task)';
+      return `<div class="eisen-batch-row${mDone ? ' is-done' : ''}" data-batch-sid="${escapeHtml(sid)}"><button type="button" class="batch-item-done${mDone ? ' checked' : ''}" title="Toggle done">${mDone ? '&#10003;' : ''}</button><span class="batch-item-title" title="${escapeHtml(task.text)}">${escapeHtml(mTitle)}</span><button type="button" class="batch-item-extract" title="Pull task out of batch">&#8613;</button></div>`;
+    }).join('')}<div class="eisen-batch-actions"><button type="button" class="eisen-batch-act-btn" data-batch-act="rename">&#9998; Rename</button><button type="button" class="eisen-batch-act-btn" data-batch-act="unbatch">&#128275; Unbatch</button></div></div>` : '';
+    const donePartial = isBatch && smeta.doneCount > 0 && !smeta.done;
+    chip.innerHTML = `<div class="eisen-chip-main"><div class="chip-select-box${isSel ? ' selected' : ''}" ${origin === 'quadrant' ? `data-select-chip-id="${item.id}" data-select-chip-quad="${qk}"` : `data-select-inbox-id="${item.id}"`}></div><button type="button" class="chip-done-box${smeta.done ? ' checked' : (donePartial ? ' partial' : '')}">${smeta.done ? '&#10003;' : (donePartial ? '&ndash;' : '')}</button><span class="chip-kind">\ud83d\udccb</span>${titleHTML}${origin === 'quadrant' ? '<button type="button" class="chip-remove" title="Remove">&#10005;</button>' : ''}</div>${(subTag || tagPill || batchPill) ? `<div class="eisen-chip-tags">${subTag}${tagPill}${batchPill}</div>` : ''}${batchListHTML}`;
     chip.addEventListener('dragstart', (e) => { chip.classList.add('dragging'); eisenDragPayload = { item, origin, quadKey: qk || null, cellIdx: ci ?? null }; try { e.dataTransfer.setData(MIME.EISEN, JSON.stringify(eisenDragPayload)); e.dataTransfer.setData('text/plain', item.title || ''); } catch {} e.dataTransfer.effectAllowed = 'move'; });
     chip.addEventListener('dragend', () => { chip.classList.remove('dragging'); eisenDragPayload = null; });
     chip.querySelector('.chip-done-box')?.addEventListener('click', (e) => {
-      e.stopPropagation(); e.preventDefault(); if (!eisenDateStr || !item.sourceId) return; pushUndo('Toggle done');
-      const day = structuredClone(getData(eisenDateStr)), tsk = day?.tasks?.find((x) => x.id === item.sourceId); if (!tsk) return;
-      tsk.status = tsk.status === 'done' ? 'todo' : 'done'; saveData(eisenDateStr, day); state.currentDataCache = null; renderEisen(); emit('data:mutated', { source: 'eisen', dates: [eisenDateStr] }); emit('cell:update', { dateStr: eisenDateStr, pop: true });
+      e.stopPropagation(); e.preventDefault(); if (!eisenDateStr) return;
+      if (isBatch) { pushUndo('Toggle batch done'); setDayTasksDone(eisenDateStr, members.map((m) => m.sid), !smeta.done); return renderEisen(); }
+      if (!item.sourceId) return; pushUndo('Toggle done');
+      setDayTasksDone(eisenDateStr, [item.sourceId], !smeta.done); renderEisen();
     });
-    chip.querySelector('.chip-remove')?.addEventListener('click', (e) => { e.stopPropagation(); pushUndo('Remove chip'); const d = getEisenData(eisenDateStr); if (d.quadrants[qk]) d.quadrants[qk].items = d.quadrants[qk].items.filter((x) => x.id !== item.id); saveEisenData(eisenDateStr, d); state.selectedEisenIds.delete(`${item.id}|${qk}`); renderEisenSelectionBar(); renderEisen(); emit('cell:update', { dateStr: eisenDateStr }); });
+    chip.querySelector('.chip-remove')?.addEventListener('click', (e) => { e.stopPropagation(); pushUndo('Remove chip'); const d = getEisenData(eisenDateStr); if (d.quadrants[qk]) d.quadrants[qk].items = d.quadrants[qk].items.filter((x) => x.id !== item.id); expandedEisenBatchIds.delete(item.id); saveEisenData(eisenDateStr, d); state.selectedEisenIds.delete(`${item.id}|${qk}`); renderEisenSelectionBar(); renderEisen(); emit('cell:update', { dateStr: eisenDateStr }); });
     chip.querySelector('.chip-select-box')?.addEventListener('click', (e) => {
       e.stopPropagation();
       if (origin === 'quadrant') { const k = `${item.id}|${qk}`; if (state.selectedEisenIds.has(k)) state.selectedEisenIds.delete(k); else state.selectedEisenIds.add(k); renderEisenSelectionBar(); }
@@ -605,6 +663,44 @@ function renderEisen() {
       const onF = origin === 'quadrant' ? state.selectedEisenIds.has(`${item.id}|${qk}`) : state.selectedEisenSourceIds.has(item.id);
       chip.classList.toggle('selected', onF); chip.querySelector('.chip-select-box')?.classList.toggle('selected', onF);
     });
+    chip.querySelector('.chip-batch-toggle')?.addEventListener('click', (e) => {
+      e.stopPropagation(); if (expandedEisenBatchIds.has(item.id)) expandedEisenBatchIds.delete(item.id); else expandedEisenBatchIds.add(item.id); renderEisen();
+    });
+    if (isExp) {
+      chip.querySelectorAll('.batch-item-done').forEach((btn) => btn.addEventListener('click', (e) => {
+        e.stopPropagation(); const sid = btn.closest('[data-batch-sid]')?.dataset.batchSid, mem = members.find((m) => m.sid === sid);
+        if (!mem || !eisenDateStr) return; pushUndo('Toggle batch task'); setDayTasksDone(eisenDateStr, [sid], mem.task.status !== 'done'); renderEisen();
+      }));
+      chip.querySelectorAll('.batch-item-extract').forEach((btn) => btn.addEventListener('click', (e) => {
+        e.stopPropagation(); const sid = btn.closest('[data-batch-sid]')?.dataset.batchSid;
+        if (!sid || !eisenDateStr) return; pushUndo('Pull task from batch');
+        const d = getEisenData(eisenDateStr), q = d.quadrants[qk], b = q?.items.find((x) => x.id === item.id), dayT = getData(eisenDateStr)?.tasks?.find((x) => x.id === sid);
+        if (!b || !dayT) return;
+        b.sourceIds = (b.sourceIds || []).filter((x) => x !== sid);
+        if (!b.sourceIds.length) { q.items = q.items.filter((x) => x.id !== item.id); expandedEisenBatchIds.delete(item.id); }
+        q.items.push(makeSingleChipPayload(dayT, b.sub, b.tag));
+        saveEisenData(eisenDateStr, d); renderEisen(); emit('cell:update', { dateStr: eisenDateStr });
+      }));
+      chip.querySelector('[data-batch-act="rename"]')?.addEventListener('click', (e) => {
+        e.stopPropagation(); const row = chip.querySelector('.eisen-batch-actions'); if (!row) return;
+        row.innerHTML = `<input type="text" class="eisen-batch-rename-input" value="${escapeAttr(title)}" maxlength="90"><button type="button" class="eisen-batch-act-btn" data-save-rename="1">&#10003;</button>`;
+        const rinp = row.querySelector('.eisen-batch-rename-input'); rinp?.focus(); rinp?.select();
+        rinp?.addEventListener('mousedown', (ev) => { ev.stopPropagation(); chip.draggable = false; });
+        rinp?.addEventListener('click', (ev) => ev.stopPropagation());
+        const commitRename = () => {
+          chip.draggable = true; const nt = rinp?.value?.trim();
+          if (nt && eisenDateStr) { const d = getEisenData(eisenDateStr), b = d.quadrants[qk]?.items.find((x) => x.id === item.id); if (b) { b.title = nt; saveEisenData(eisenDateStr, d); } }
+          renderEisen();
+        };
+        row.querySelector('[data-save-rename]')?.addEventListener('click', (ev) => { ev.stopPropagation(); commitRename(); });
+        rinp?.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); commitRename(); } else if (ev.key === 'Escape') { chip.draggable = true; renderEisen(); } });
+      });
+      chip.querySelector('[data-batch-act="unbatch"]')?.addEventListener('click', (e) => {
+        e.stopPropagation(); if (!eisenDateStr) return; pushUndo('Unbatch tasks');
+        const d = getEisenData(eisenDateStr); unbatchEisenItem(eisenDateStr, d, qk, item.id);
+        saveEisenData(eisenDateStr, d); state.selectedEisenIds.delete(`${item.id}|${qk}`); renderEisen(); emit('cell:update', { dateStr: eisenDateStr });
+      });
+    }
     const cycleTag = (dir) => {
       const d = getEisenData(eisenDateStr), it = d.quadrants[qk]?.items.find((x) => x.id === item.id); if (!it) return;
       it.tag = EISEN_TAGS[(EISEN_TAGS.indexOf(TAG_META[it.tag] ? it.tag : 'nothing') + (dir > 0 ? 1 : EISEN_TAGS.length - 1)) % EISEN_TAGS.length];
@@ -625,15 +721,55 @@ function renderEisen() {
       jsIn.addEventListener('blur', () => { chip.draggable = true; flushJustStart(); });
       jsIn.addEventListener('keydown', (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); e.target.blur(); } });
     }
-    chip.addEventListener('click', (e) => { if (!e.target.closest('.chip-done-box,.chip-select-box,.chip-remove,.chip-tag,.chip-title-input') && (origin === 'source' || state.selectedEisenIds.size > 0)) { e.stopPropagation(); chip.querySelector('.chip-select-box')?.click(); } });
-    chip.addEventListener('dblclick', (e) => {
-      if (e.target.closest('.chip-done-box,.chip-select-box,.chip-remove,.chip-tag,.chip-title-input')) return;
-      e.stopPropagation(); e.preventDefault();
+    chip.addEventListener('click', (e) => { if (!e.target.closest('.chip-done-box,.chip-select-box,.chip-remove,.chip-tag,.chip-title-input,.chip-batch-toggle,.eisen-batch-list') && (origin === 'source' || state.selectedEisenIds.size > 0)) { e.stopPropagation(); chip.querySelector('.chip-select-box')?.click(); } });
+    const showSingleTaskPopup = (sid, fallbackTitle, fallbackDetail) => {
       const ov = document.getElementById('eisenItemPopupOverlay'), tEl = document.getElementById('eisenItemPopupTitle'), bEl = document.getElementById('eisenItemPopupBody');
       if (!ov || !tEl || !bEl) return;
-      const f = findTaskByIdGlobal(item.sourceId), tsk = f?.task;
-      if (!tsk) { tEl.textContent = firstLineOf(item.title) || '(untitled task)'; bEl.innerHTML = `<div class="eisen-item-popup-text">${escapeHtml(item.detail || '(not found)')}</div>`; }
+      const f = findTaskByIdGlobal(sid), tsk = f?.task;
+      if (!tsk) { tEl.textContent = firstLineOf(fallbackTitle) || '(untitled task)'; bEl.innerHTML = `<div class="eisen-item-popup-text">${escapeHtml(fallbackDetail || '(not found)')}</div>`; }
       else { tEl.textContent = firstLineOf(tsk.text) || '(untitled task)'; bEl.innerHTML = `<div class="eisen-item-popup-meta"><span class="eisen-item-popup-kind">${tsk.status === 'done' ? '\u2611 Done' : '\u2610 Todo'}</span>${tsk.votes > 0 ? `<span class="task-meta-pill">\u25b2 ${tsk.votes}</span>` : ''}${f?.dateStr ? `<span class="eisen-item-popup-kind">\ud83d\udcc5 ${escapeHtml(getShortDate(f.dateStr))}</span>` : ''}</div><div class="eisen-item-popup-text">${renderMarkdown(tsk.text)}</div>${tsk.attachments?.length ? `<div class="eisen-item-popup-files">${tsk.attachments.map((p) => `<div class="file-path-chip"><span>${escapeHtml(p)}</span><button type="button" class="file-path-copy" data-copy-path="${escapeHtml(p)}">\ud83d\udccb</button></div>`).join('')}</div>` : ''}`; }
+      ov.classList.add('active');
+    };
+    chip.querySelectorAll('.batch-item-title').forEach((span) => span.addEventListener('dblclick', (e) => {
+      e.stopPropagation(); e.preventDefault(); const sid = span.closest('[data-batch-sid]')?.dataset.batchSid; if (sid) showSingleTaskPopup(sid, span.textContent, '');
+    }));
+    chip.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.chip-done-box,.chip-select-box,.chip-remove,.chip-tag,.chip-title-input,.chip-batch-toggle,.eisen-batch-list')) return;
+      e.stopPropagation(); e.preventDefault();
+      if (!isBatch) return showSingleTaskPopup(item.sourceId, item.title, item.detail);
+      const ov = document.getElementById('eisenItemPopupOverlay'), tEl = document.getElementById('eisenItemPopupTitle'), bEl = document.getElementById('eisenItemPopupBody');
+      if (!ov || !tEl || !bEl) return;
+      const renderBatchPopup = () => {
+        const freshD = getEisenData(eisenDateStr), curBatch = freshD.quadrants[qk]?.items.find((x) => x.id === item.id);
+        if (!curBatch) { ov.classList.remove('active'); return; }
+        eisenDayCache = undefined;
+        const curMeta = getSrcMeta(curBatch), curMem = getBatchMembers(curBatch), bTitle = firstLineOf(curBatch.title) || getDefaultBatchTitle(curMem.map((m) => m.task));
+        tEl.textContent = `\ud83d\udccb ${bTitle}`;
+        bEl.innerHTML = `<div class="eisen-item-popup-meta"><span class="eisen-item-popup-kind">${curMeta.doneCount}/${curMeta.totalCount} Done</span><button type="button" class="eisen-sel-btn success" id="epBatchAllDone">${curMeta.done ? '\u25cb Mark all Todo' : '\u2713 Mark all Done'}</button><button type="button" class="eisen-sel-btn" id="epBatchUnbatch">\ud83d\udd13 Unbatch</button></div><form class="eisen-batch-popup-rename" id="epBatchRenameForm"><input type="text" class="eisen-batch-rename-input" id="epBatchRenameInp" value="${escapeAttr(bTitle)}" maxlength="90"><button type="submit" class="eisen-sel-btn">Rename</button></form><div class="eisen-batch-popup-list">${curMem.map(({ sid, task }) => `<div class="eisen-batch-popup-item${task.status === 'done' ? ' is-done' : ''}" data-pop-sid="${escapeHtml(sid)}"><button type="button" class="batch-item-done${task.status === 'done' ? ' checked' : ''}">${task.status === 'done' ? '\u2713' : ''}</button><div class="eisen-batch-popup-content">${renderMarkdown(task.text)}</div><button type="button" class="batch-item-extract" title="Pull out of batch">&#8613;</button></div>`).join('')}</div>`;
+        bEl.querySelector('#epBatchRenameForm')?.addEventListener('submit', (ev) => {
+          ev.preventDefault(); const nt = bEl.querySelector('#epBatchRenameInp')?.value?.trim(); if (!nt) return;
+          pushUndo('Rename batch'); curBatch.title = nt; saveEisenData(eisenDateStr, freshD); renderEisen(); renderBatchPopup();
+        });
+        bEl.querySelector('#epBatchAllDone')?.addEventListener('click', () => {
+          pushUndo('Toggle batch done'); setDayTasksDone(eisenDateStr, curMem.map((m) => m.sid), !curMeta.done); renderEisen(); renderBatchPopup();
+        });
+        bEl.querySelector('#epBatchUnbatch')?.addEventListener('click', () => {
+          pushUndo('Unbatch tasks'); unbatchEisenItem(eisenDateStr, freshD, qk, item.id); saveEisenData(eisenDateStr, freshD); state.selectedEisenIds.delete(`${item.id}|${qk}`); ov.classList.remove('active'); renderEisen(); emit('cell:update', { dateStr: eisenDateStr });
+        });
+        bEl.querySelectorAll('.batch-item-done').forEach((b) => b.addEventListener('click', () => {
+          const sid = b.closest('[data-pop-sid]')?.dataset.popSid, m = curMem.find((x) => x.sid === sid); if (!m) return;
+          pushUndo('Toggle batch task'); setDayTasksDone(eisenDateStr, [sid], m.task.status !== 'done'); renderEisen(); renderBatchPopup();
+        }));
+        bEl.querySelectorAll('.batch-item-extract').forEach((b) => b.addEventListener('click', () => {
+          const sid = b.closest('[data-pop-sid]')?.dataset.popSid, dayT = getData(eisenDateStr)?.tasks?.find((x) => x.id === sid);
+          if (!sid || !dayT) return; pushUndo('Pull task from batch');
+          curBatch.sourceIds = (curBatch.sourceIds || []).filter((x) => x !== sid);
+          if (!curBatch.sourceIds.length) freshD.quadrants[qk].items = freshD.quadrants[qk].items.filter((x) => x.id !== item.id);
+          freshD.quadrants[qk].items.push(makeSingleChipPayload(dayT, curBatch.sub, curBatch.tag));
+          saveEisenData(eisenDateStr, freshD); renderEisen(); emit('cell:update', { dateStr: eisenDateStr }); renderBatchPopup();
+        }));
+      };
+      renderBatchPopup();
       ov.classList.add('active');
     });
     return chip;
@@ -650,7 +786,7 @@ function renderEisen() {
       if (payload.quadKey && d.quadrants[payload.quadKey]) { d.quadrants[payload.quadKey].items = d.quadrants[payload.quadKey].items.filter((x) => x.id !== it.id); state.selectedEisenIds.delete(`${it.id}|${payload.quadKey}`); }
       if (tq && d.quadrants[tq]) {
         const q = d.quadrants[tq], newSub = tc == null ? (eisenSubFilter.size === 1 ? ([...eisenSubFilter][0] === 'none' ? null : +[...eisenSubFilter][0]) : null) : tc, newTag = eisenTagFilter.size === 1 ? [...eisenTagFilter][0] : (TAG_META[it.tag] ? it.tag : 'nothing');
-        const ex = q.items.find((x) => x.id === it.id); if (ex) { ex.sub = newSub; if (eisenTagFilter.size === 1) ex.tag = newTag; } else q.items.push({ id: it.id, kind: it.kind, sourceId: it.sourceId, title: firstLineOf(it.title).slice(0, 90) || '(untitled task)', detail: it.detail || '', type: null, tag: newTag, sub: newSub });
+        const ex = q.items.find((x) => x.id === it.id); if (ex) { ex.sub = newSub; if (eisenTagFilter.size === 1) ex.tag = newTag; } else q.items.push({ id: it.id, kind: it.kind, sourceId: it.sourceId, ...(it.kind === 'batch' ? { sourceIds: (it.sourceIds || []).slice() } : {}), title: firstLineOf(it.title).slice(0, 90) || '(untitled task)', detail: it.detail || '', type: null, tag: newTag, sub: newSub });
       }
       saveEisenData(eisenDateStr, d); eisenDragPayload = null; renderEisen(); emit('cell:update', { dateStr: eisenDateStr });
     };
@@ -665,7 +801,7 @@ function renderEisen() {
     if (backBtn) backBtn.style.display = 'none';
     if (titleEl) titleEl.textContent = `\ud83e\udde9 Eisenhower Matrix \u00b7 ${getShortDate(eisenDateStr)}`;
     if (sideTitle) sideTitle.textContent = '\ud83d\udce5 Inbox';
-    const used = new Set(); QUADRANT_KEYS.forEach((k) => data.quadrants[k].items.forEach((it) => used.add(it.id)));
+    const used = new Set(); QUADRANT_KEYS.forEach((k) => data.quadrants[k].items.forEach((it) => { used.add(it.id); if (it.kind === 'batch' && Array.isArray(it.sourceIds)) it.sourceIds.forEach((sid) => used.add(`task_${sid}`)); }));
     const avail = getEisenSrcItems(eisenDateStr).filter((it) => !used.has(it.id) && matches(it, false));
     srcList.innerHTML = avail.length ? '' : `<div class="eisen-empty">${filterOn ? 'No unplaced items match the current filter.' : 'All items have been placed.'}</div>`;
     avail.forEach((it) => srcList.appendChild(buildChip(it, 'source', null, null))); setupDrop(srcList, null, null);
@@ -706,14 +842,14 @@ function renderEisen() {
 }
 
 export function openEisenModal(ds) {
-  clearTimeout(eisenSortTimeout); eisenSortTimeout = null; eisenTagEditingIds.clear();
+  clearTimeout(eisenSortTimeout); eisenSortTimeout = null; eisenTagEditingIds.clear(); expandedEisenBatchIds.clear(); eisenBatchComposing = false;
   eisenDateStr = ds; eisenView = 'main'; eisenDragPayload = null;
   state.selectedEisenIds.clear(); state.selectedEisenSourceIds.clear(); eisenDayCache = undefined;
   const presets = getPresets(), def = presets.find((p) => p.isDefault) || presets[0];
   if (def) { activeEisenPresetId = def.id; eisenTagFilter = new Set(def.tags || []); eisenSubFilter = new Set(def.statuses || []); eisenShowCompleted = !!def.completed; eisenJustStartMode = !!def.justStart; }
   const modal = document.getElementById('eisenModal'); if (modal) modal.style.left = modal.style.top = modal.style.transform = '';
   ModalStack.open('eisenOverlay', () => {
-    flushJustStart(); clearTimeout(eisenSortTimeout); eisenSortTimeout = null; eisenTagEditingIds.clear();
+    flushJustStart(); clearTimeout(eisenSortTimeout); eisenSortTimeout = null; eisenTagEditingIds.clear(); expandedEisenBatchIds.clear(); eisenBatchComposing = false;
     document.getElementById('eisenItemPopupOverlay')?.classList.remove('active');
     const closed = eisenDateStr; eisenDateStr = null; eisenView = 'main'; eisenDataCurrent = null;
     state.selectedEisenIds.clear(); state.selectedEisenSourceIds.clear(); eisenDayCache = undefined;
@@ -1736,7 +1872,7 @@ export function initLazy() {
   document.getElementById('eisenBack')?.addEventListener('click', () => { clearTimeout(eisenSortTimeout); eisenTagEditingIds.clear(); eisenView = 'main'; renderEisen(); });
   document.getElementById('eisenCopyPng')?.addEventListener('click', async () => {
     if (!eisenDateStr || !eModal) return; const btn = document.getElementById('eisenCopyPng'), old = btn?.textContent || ''; if (btn) { btn.textContent = '\u2026'; btn.disabled = true; }
-    try { await exportElementPng(eModal, `eisenhower-matrix-${eisenDateStr}.png`, { scale: 3, width: 1440, clonePrepare(c) { c.removeAttribute('id'); c.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id')); Object.assign(c.style, { position: 'static', width: '100%', height: 'auto', maxHeight: 'none', overflow: 'visible', boxShadow: 'none', borderRadius: '0' }); c.querySelectorAll('.eisen-quadrant-body,.eisen-source-list').forEach((x) => Object.assign(x.style, { overflow: 'visible', maxHeight: 'none', height: 'auto' })); c.querySelectorAll('.eisen-quadrant').forEach((x) => { x.style.minHeight = '160px'; }); c.querySelectorAll('.chip-remove,.chip-tag-btn,.chip-select-box,.chip-done-box,.eisen-expand-btn,.eisen-copy-png,.eisen-close,.eisen-selection-bar,.eisen-item-popup-overlay,.eisen-filter-menu,.eisen-presets-menu').forEach((x) => { x.style.display = 'none'; }); c.querySelectorAll('.eisen-quadrant-label').forEach((x) => { x.style.cursor = 'default'; }); c.querySelectorAll('.chip-title-input').forEach((x) => Object.assign(x.style, { overflow: 'hidden', resize: 'none', cursor: 'default' })); } }); }
+    try { await exportElementPng(eModal, `eisenhower-matrix-${eisenDateStr}.png`, { scale: 3, width: 1440, clonePrepare(c) { c.removeAttribute('id'); c.querySelectorAll('[id]').forEach((n) => n.removeAttribute('id')); Object.assign(c.style, { position: 'static', width: '100%', height: 'auto', maxHeight: 'none', overflow: 'visible', boxShadow: 'none', borderRadius: '0' }); c.querySelectorAll('.eisen-quadrant-body,.eisen-source-list').forEach((x) => Object.assign(x.style, { overflow: 'visible', maxHeight: 'none', height: 'auto' })); c.querySelectorAll('.eisen-quadrant').forEach((x) => { x.style.minHeight = '160px'; }); c.querySelectorAll('.chip-remove,.chip-tag-btn,.chip-select-box,.chip-done-box,.batch-item-extract,.eisen-batch-actions,.eisen-expand-btn,.eisen-copy-png,.eisen-close,.eisen-selection-bar,.eisen-item-popup-overlay,.eisen-filter-menu,.eisen-presets-menu').forEach((x) => { x.style.display = 'none'; }); c.querySelectorAll('.eisen-quadrant-label').forEach((x) => { x.style.cursor = 'default'; }); c.querySelectorAll('.chip-title-input').forEach((x) => Object.assign(x.style, { overflow: 'hidden', resize: 'none', cursor: 'default' })); } }); }
     catch { alert('Failed to export the matrix image.'); } finally { if (btn) { btn.textContent = old; btn.disabled = false; } }
   });
   document.getElementById('eisenItemPopupClose')?.addEventListener('click', () => document.getElementById('eisenItemPopupOverlay')?.classList.remove('active'));
@@ -1748,27 +1884,91 @@ export function initLazy() {
     if (qb) {
       e.stopPropagation(); const qk = qb.dataset.inboxQuad, ids = Array.from(state.selectedEisenSourceIds); if (!ids.length || !eisenDateStr) return; pushUndo(`Move to ${qk}`);
       const d = getEisenData(eisenDateStr), q = d.quadrants[qk], byId = new Map(getEisenSrcItems(eisenDateStr).map((x) => [x.id, x])), nSub = eisenSubFilter.size === 1 ? ([...eisenSubFilter][0] === 'none' ? null : +[...eisenSubFilter][0]) : null, nTag = eisenTagFilter.size === 1 ? [...eisenTagFilter][0] : 'nothing';
-      ids.forEach((id) => { const it = byId.get(id); if (!it) return; const ex = q.items.find((x) => x.id === id); if (ex) { ex.sub = nSub; ex.tag = nTag; } else q.items.push({ id: it.id, kind: it.kind, sourceId: it.sourceId, title: firstLineOf(it.title).slice(0, 90) || '(untitled task)', detail: it.detail || '', type: null, tag: nTag, sub: nSub }); });
+      const asBatch = ids.length >= 2 && !!document.getElementById('eisenInboxBatchChk')?.checked;
+      if (asBatch) {
+        const chosen = ids.map((id) => byId.get(id)).filter(Boolean);
+        const sids = Array.from(new Set(chosen.map((it) => it.sourceId).filter(Boolean)));
+        if (sids.length) {
+          const bid = genUniqueId('batch_');
+          q.items.push({ id: bid, kind: 'batch', sourceIds: sids, title: getDefaultBatchTitle(chosen), type: null, tag: nTag, sub: nSub });
+        }
+      } else {
+        ids.forEach((id) => { const it = byId.get(id); if (!it) return; const ex = q.items.find((x) => x.id === id); if (ex) { ex.sub = nSub; ex.tag = nTag; } else q.items.push({ id: it.id, kind: it.kind, sourceId: it.sourceId, title: firstLineOf(it.title).slice(0, 90) || '(untitled task)', detail: it.detail || '', type: null, tag: nTag, sub: nSub }); });
+      }
       saveEisenData(eisenDateStr, d); state.selectedEisenSourceIds.clear(); renderEisen(); return emit('cell:update', { dateStr: eisenDateStr });
     }
     if (e.target.closest('[data-inbox-clear]')) { state.selectedEisenSourceIds.clear(); renderEisen(); }
   });
   const selBar = document.getElementById('eisenSelectionBar');
+  const commitEisenBatch = (customTitle) => {
+    if (!eisenDateStr) return;
+    const ent = Array.from(state.selectedEisenIds).map((k) => { const i = k.lastIndexOf('|'); return { id: k.slice(0, i), qk: k.slice(i + 1) }; });
+    if (ent.length < 2) return;
+    const d = getEisenData(eisenDateStr), picked = [];
+    ent.forEach(({ id, qk }) => { const it = d.quadrants[qk]?.items.find((x) => x.id === id); if (it) picked.push({ qk, it }); });
+    if (picked.length < 2) return;
+    pushUndo('Tie tasks as batch');
+    const sourceIds = [], seenSid = new Set();
+    picked.forEach(({ it }) => {
+      const sids = it.kind === 'batch' ? (it.sourceIds || []) : (it.sourceId ? [it.sourceId] : []);
+      sids.forEach((sid) => { if (!seenSid.has(sid)) { seenSid.add(sid); sourceIds.push(sid); } });
+    });
+    if (!sourceIds.length) return;
+    const first = picked[0], targetQ = first.qk, targetSub = first.it.sub ?? (eisenSubFilter.size === 1 ? ([...eisenSubFilter][0] === 'none' ? null : +[...eisenSubFilter][0]) : null);
+    const targetTag = TAG_META[first.it.tag] ? first.it.tag : (eisenTagFilter.size === 1 ? [...eisenTagFilter][0] : 'nothing');
+    const firstBatch = picked.find((p) => p.it.kind === 'batch')?.it;
+    const dayById = new Map((getData(eisenDateStr)?.tasks || []).map((t) => [t.id, t]));
+    const autoTitle = firstBatch?.title || getDefaultBatchTitle(sourceIds.map((sid) => dayById.get(sid) || { title: sid }));
+    const title = String(customTitle || '').trim() || autoTitle;
+    const batchId = genUniqueId('batch_');
+    let insertAt = -1;
+    picked.forEach(({ qk, it }) => {
+      const q = d.quadrants[qk]; if (!q) return;
+      if (qk === targetQ && insertAt === -1) insertAt = q.items.findIndex((x) => x.id === it.id);
+      q.items = q.items.filter((x) => x.id !== it.id);
+      expandedEisenBatchIds.delete(it.id);
+    });
+    const batchItem = { id: batchId, kind: 'batch', sourceIds, title, type: null, tag: targetTag, sub: targetSub };
+    const tList = d.quadrants[targetQ].items;
+    if (insertAt >= 0 && insertAt <= tList.length) tList.splice(insertAt, 0, batchItem); else tList.push(batchItem);
+    saveEisenData(eisenDateStr, d);
+    eisenBatchComposing = false;
+    state.selectedEisenIds.clear();
+    renderEisen(); emit('cell:update', { dateStr: eisenDateStr });
+    showToast(`\ud83d\udd17 Tied ${sourceIds.length} tasks as "${title}"`);
+  };
+  selBar?.addEventListener('submit', (e) => {
+    if (e.target.id !== 'eisenBatchCompose') return;
+    e.preventDefault(); e.stopPropagation();
+    commitEisenBatch(document.getElementById('eisenBatchTitleInput')?.value);
+  });
   selBar?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-esel]'); if (!btn) return; const act = btn.dataset.esel;
     if (act === 'select-all') { const ch = document.querySelectorAll('.eisen-chip:not(.chip-done) .chip-select-box[data-select-chip-id]'), allS = ch.length && state.selectedEisenIds.size >= ch.length; state.selectedEisenIds.clear(); if (!allS) ch.forEach((s) => state.selectedEisenIds.add(`${s.dataset.selectChipId}|${s.dataset.selectChipQuad}`)); return renderEisen(); }
     if (act === 'clear') return clearAllEisenSelections();
+    if (act === 'batch') { eisenBatchComposing = !eisenBatchComposing; renderEisenSelectionBar(); if (eisenBatchComposing) setTimeout(() => { const bi = document.getElementById('eisenBatchTitleInput'); bi?.focus(); }, 20); return; }
+    if (act === 'batch-cancel') { eisenBatchComposing = false; return renderEisenSelectionBar(); }
     if (act === 'move-date') { const tot = state.selectedEisenIds.size + state.selectedEisenSourceIds.size; if (!tot) return showToast('\u26a0\ufe0f No items selected to move'); const bd = eisenDateStr || state.selectedDateStr || getTodayStr(), inE = document.getElementById('eisenMoveDateInput'), sum = document.getElementById('eisenMoveSummary'); if (inE) inE.value = addDaysToDateStr(bd, 1); if (sum) sum.textContent = `Moving ${tot} item${tot === 1 ? '' : 's'} from ${getShortDate(bd)}`; ModalStack.open('eisenMoveDateOverlay', () => ModalStack.close('eisenMoveDateOverlay')); return setTimeout(() => inE?.focus(), 50); }
     if (!eisenDateStr) return; const ent = Array.from(state.selectedEisenIds).map((k) => { const i = k.lastIndexOf('|'); return { id: k.slice(0, i), qk: k.slice(i + 1) }; });
-    if (act === 'remove') { if (!confirm(`Remove ${ent.length} item(s) from the matrix?`)) return; pushUndo('Remove from matrix'); const d = getEisenData(eisenDateStr); ent.forEach(({ id, qk }) => { if (d.quadrants[qk]) d.quadrants[qk].items = d.quadrants[qk].items.filter((it) => it.id !== id); }); saveEisenData(eisenDateStr, d); state.selectedEisenIds.clear(); renderEisen(); emit('cell:update', { dateStr: eisenDateStr }); }
-    else if (act === 'done' || act === 'todo') { const wd = act === 'done'; pushUndo(wd ? 'Batch done' : 'Batch todo'); const d = getEisenData(eisenDateStr), day = structuredClone(getData(eisenDateStr)); ent.forEach(({ id, qk }) => { const it = d.quadrants[qk]?.items.find((x) => x.id === id), t = it && day?.tasks?.find((x) => x.id === it.sourceId); if (t) t.status = wd ? 'done' : 'todo'; }); if (day) saveData(eisenDateStr, day); state.selectedEisenIds.clear(); state.currentDataCache = null; renderEisen(); emit('data:mutated', { source: 'eisen', dates: [eisenDateStr] }); emit('cell:update', { dateStr: eisenDateStr }); }
+    if (act === 'unbatch') {
+      const d = getEisenData(eisenDateStr); let count = 0;
+      ent.forEach(({ id, qk }) => { if (id.startsWith('batch_')) { if (!count) pushUndo('Unbatch tasks'); count += unbatchEisenItem(eisenDateStr, d, qk, id); } });
+      if (count) { saveEisenData(eisenDateStr, d); state.selectedEisenIds.clear(); renderEisen(); emit('cell:update', { dateStr: eisenDateStr }); }
+      return;
+    }
+    if (act === 'remove') { if (!confirm(`Remove ${ent.length} item(s) from the matrix?`)) return; pushUndo('Remove from matrix'); const d = getEisenData(eisenDateStr); ent.forEach(({ id, qk }) => { if (d.quadrants[qk]) d.quadrants[qk].items = d.quadrants[qk].items.filter((it) => it.id !== id); expandedEisenBatchIds.delete(id); }); saveEisenData(eisenDateStr, d); state.selectedEisenIds.clear(); renderEisen(); emit('cell:update', { dateStr: eisenDateStr }); }
+    else if (act === 'done' || act === 'todo') {
+      const wd = act === 'done'; pushUndo(wd ? 'Batch done' : 'Batch todo'); const d = getEisenData(eisenDateStr), sids = [];
+      ent.forEach(({ id, qk }) => { const it = d.quadrants[qk]?.items.find((x) => x.id === id); if (it?.kind === 'batch') sids.push(...(it.sourceIds || [])); else if (it?.sourceId) sids.push(it.sourceId); });
+      setDayTasksDone(eisenDateStr, Array.from(new Set(sids)), wd); state.selectedEisenIds.clear(); renderEisen();
+    }
   });
   selBar?.addEventListener('change', (e) => {
     const sel = e.target.closest('[data-esel-select]'); if (!sel?.value || !eisenDateStr) return; const kind = sel.dataset.eselSelect, val = sel.value;
     const ent = Array.from(state.selectedEisenIds).map((k) => { const i = k.lastIndexOf('|'); return { id: k.slice(0, i), qk: k.slice(i + 1) }; }); pushUndo(`Batch ${kind}`);
     const d = getEisenData(eisenDateStr);
     if (kind === 'tag' || kind === 'sub') { const nv = kind === 'sub' ? (val === 'none' ? null : +val) : val; ent.forEach(({ id, qk }) => { const it = d.quadrants[qk]?.items.find((x) => x.id === id); if (it) it[kind] = nv; }); }
-    else if (kind === 'quad' && QUADRANT_KEYS.includes(val)) { ent.forEach(({ id, qk }) => { if (qk === val) return; const sq = d.quadrants[qk], it = sq?.items.find((x) => x.id === id); if (it) { sq.items = sq.items.filter((x) => x.id !== id); if (!d.quadrants[val].items.some((x) => x.id === id)) d.quadrants[val].items.push({ ...it }); } }); state.selectedEisenIds.clear(); }
+    else if (kind === 'quad' && QUADRANT_KEYS.includes(val)) { ent.forEach(({ id, qk }) => { if (qk === val) return; const sq = d.quadrants[qk], it = sq?.items.find((x) => x.id === id); if (it) { sq.items = sq.items.filter((x) => x.id !== id); if (!d.quadrants[val].items.some((x) => x.id === id)) d.quadrants[val].items.push({ ...it, ...(it.kind === 'batch' ? { sourceIds: (it.sourceIds || []).slice() } : {}) }); } }); state.selectedEisenIds.clear(); }
     saveEisenData(eisenDateStr, d); renderEisen(); emit('cell:update', { dateStr: eisenDateStr });
   });
   const tm = document.getElementById('eisenTagFilterMenu'), sm = document.getElementById('eisenSubFilterMenu'), pm = document.getElementById('eisenPresetsMenu');
@@ -1802,7 +2002,24 @@ export function initLazy() {
     pushUndo(`Move items to ${getShortDate(tgt)}`);
     const fd = eisenDateStr, srcE = getEisenData(fd), dstE = keepQ ? getEisenData(tgt) : null, fD = structuredClone(getData(fd) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] }), tD = structuredClone(getData(tgt) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] });
     fD.tasks ||= []; tD.tasks ||= []; const seenT = new Set(); let moved = 0;
-    const mvRec = (it, qk) => { if (it.kind !== 'task') return; const rid = it.sourceId || it.id.replace(/^task_/, ''); if (!seenT.has(rid)) { seenT.add(rid); const idx = fD.tasks.findIndex((t) => t.id === rid || t.id === it.id); const tsk = idx !== -1 ? fD.tasks.splice(idx, 1)[0] : findTaskByIdGlobal(rid)?.task; if (tsk) { const cl = { ...tsk, dateStr: tgt, updatedAt: Date.now(), movedAt: Date.now() }; recordTaskLocation(cl.id, tgt, Date.now()); tD.tasks = [...tD.tasks.filter((t) => t.id !== cl.id), cl]; moved++; } } if (keepQ && dstE?.quadrants[qk]) dstE.quadrants[qk].items = [...dstE.quadrants[qk].items.filter((x) => x.id !== it.id), { ...it }]; };
+    const mvRec = (it, qk) => {
+      if (it.kind === 'batch') {
+        const sids = Array.isArray(it.sourceIds) ? it.sourceIds : [];
+        sids.forEach((rid) => {
+          if (seenT.has(rid)) return;
+          seenT.add(rid);
+          const idx = fD.tasks.findIndex((t) => t.id === rid);
+          const tsk = idx !== -1 ? fD.tasks.splice(idx, 1)[0] : findTaskByIdGlobal(rid)?.task;
+          if (tsk) { const cl = { ...tsk, dateStr: tgt, updatedAt: Date.now(), movedAt: Date.now() }; recordTaskLocation(cl.id, tgt, Date.now()); tD.tasks = [...tD.tasks.filter((t) => t.id !== cl.id), cl]; moved++; }
+        });
+        if (keepQ && dstE?.quadrants[qk]) {
+          dstE.quadrants[qk].items = [...dstE.quadrants[qk].items.filter((x) => x.id !== it.id), { ...it, sourceIds: sids.slice() }];
+          if (srcE.justStart?.[it.id]) { dstE.justStart ||= {}; dstE.justStart[it.id] = srcE.justStart[it.id]; }
+        }
+        return;
+      }
+      if (it.kind !== 'task') return; const rid = it.sourceId || it.id.replace(/^task_/, ''); if (!seenT.has(rid)) { seenT.add(rid); const idx = fD.tasks.findIndex((t) => t.id === rid || t.id === it.id); const tsk = idx !== -1 ? fD.tasks.splice(idx, 1)[0] : findTaskByIdGlobal(rid)?.task; if (tsk) { const cl = { ...tsk, dateStr: tgt, updatedAt: Date.now(), movedAt: Date.now() }; recordTaskLocation(cl.id, tgt, Date.now()); tD.tasks = [...tD.tasks.filter((t) => t.id !== cl.id), cl]; moved++; } } if (keepQ && dstE?.quadrants[qk]) dstE.quadrants[qk].items = [...dstE.quadrants[qk].items.filter((x) => x.id !== it.id), { ...it }];
+    };
     Array.from(state.selectedEisenIds).forEach((k) => { const i = k.lastIndexOf('|'), id = k.slice(0, i), qk = k.slice(i + 1), q = srcE.quadrants[qk], it = q?.items.find((x) => x.id === id); if (it) { mvRec(it, qk); q.items = q.items.filter((x) => x.id !== id); } });
     const srcM = new Map(getEisenSrcItems(fd).map((x) => [x.id, x])); Array.from(state.selectedEisenSourceIds).forEach((id) => { const it = srcM.get(id); if (it) mvRec(it, null); });
     saveData(fd, fD); saveData(tgt, tD); saveEisenData(fd, srcE); if (keepQ && dstE) saveEisenData(tgt, dstE);
