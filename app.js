@@ -8,7 +8,8 @@ export const KEYS = {
   CONTACTS: 'tp_contacts', PEOPLE_META: 'tp_people_meta', TASK_LOCATIONS: 'tp_task_locations',
   DELETED_TASK_IDS: 'tp_deleted_task_ids', NORMALIZED_FLAG: 'tp_entity_normalized_v1',
   AUTH_USERS: 'tp_auth_users_v2', AUTH_SESSION: 'tp_auth_active_user_v2',
-  KEY_TIMESTAMPS: 'tp_key_timestamps', KEY_DELETED: 'tp_key_deleted', LAST_SNAPSHOT_DATE: 'tp_last_snapshot_date'
+  KEY_TIMESTAMPS: 'tp_key_timestamps', KEY_DELETED: 'tp_key_deleted', LAST_SNAPSHOT_DATE: 'tp_last_snapshot_date',
+  CAL_EXPANDED: 'tp_calendar_expanded'
 };
 
 export const IDB_CONFIG = {
@@ -896,14 +897,18 @@ export function findLearningById(id) {
   return null;
 }
 
-export function pruneEisenItemGlobal(kind, sourceId, allowedDate = null) {
-  if (!sourceId) return;
-  const targetChipId = (kind === 'task' ? 'task_' : kind === 'learning' ? 'learn_' : '') + sourceId, strId = String(sourceId);
+export function pruneEisenItemsBatch(kind, targetDateById) {
+  if (!targetDateById || !(targetDateById instanceof Map) || !targetDateById.size) return;
+  const chipIds = new Set();
+  for (const id of targetDateById.keys()) {
+    chipIds.add(String(id));
+    chipIds.add((kind === 'task' ? 'task_' : kind === 'learning' ? 'learn_' : '') + id);
+  }
   let activeOverlay = false;
   for (const k of appStorage.keys()) {
     if (!k.startsWith(KEYS.EISEN_PREFIX)) continue;
     const ds = k.slice(KEYS.EISEN_PREFIX.length);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(ds) || (allowedDate && ds === allowedDate)) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) continue;
     try {
       const data = JSON.parse(appStorage.getItem(k) || 'null');
       if (!data?.quadrants) continue;
@@ -912,7 +917,14 @@ export function pruneEisenItemGlobal(kind, sourceId, allowedDate = null) {
         const q = data.quadrants[qk];
         if (!Array.isArray(q?.items)) continue;
         const prev = q.items.length;
-        q.items = q.items.filter((it) => it && it.id !== targetChipId && it.id !== strId && !(String(it.sourceId) === strId && (!kind || it.kind === kind)));
+        q.items = q.items.filter((it) => {
+          if (!it) return false;
+          const sid = String(it.sourceId || '');
+          const matchedId = chipIds.has(it.id) ? (it.sourceId || it.id) : (sid && chipIds.has(sid) && (!kind || it.kind === kind) ? sid : null);
+          if (!matchedId) return true;
+          const allowed = targetDateById.get(matchedId) ?? targetDateById.get(String(matchedId));
+          return allowed ? allowed === ds : false;
+        });
         if (q.items.length !== prev) mod = true;
       }
       if (mod) {
@@ -922,7 +934,15 @@ export function pruneEisenItemGlobal(kind, sourceId, allowedDate = null) {
       }
     } catch {}
   }
-  if (activeOverlay) { state.selectedEisenIds.delete(targetChipId); state.selectedEisenSourceIds.delete(targetChipId); emit('eisen:render'); }
+  if (activeOverlay) {
+    for (const cid of chipIds) { state.selectedEisenIds.delete(cid); state.selectedEisenSourceIds.delete(cid); }
+    emit('eisen:render');
+  }
+}
+
+export function pruneEisenItemGlobal(kind, sourceId, allowedDate = null) {
+  if (!sourceId) return;
+  pruneEisenItemsBatch(kind, new Map([[String(sourceId), allowedDate]]));
 }
 
 export function moveTaskBetweenDates(taskId, fromDate, toDate, opts = {}) {
@@ -960,6 +980,85 @@ export function moveTaskBetweenDates(taskId, fromDate, toDate, opts = {}) {
   return true;
 }
 
+const yieldToMain = () => (globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise((r) => setTimeout(r, 0)));
+
+function writeDayRecordPreserveEntities(ds, data, changedLearningIds = []) {
+  const now = Date.now(), key = KEYS.STORAGE_PREFIX + ds;
+  for (const lid of changedLearningIds) {
+    const l = data.learnings?.find((x) => x.id === lid);
+    if (l) { appStorage.setItem(`lrn_${lid}`, JSON.stringify(l)); setLocalKeyTimestamp(`lrn_${lid}`, now); }
+    else { appStorage.removeItem(`lrn_${lid}`); recordLocalDeletedKey(`lrn_${lid}`, now); }
+  }
+  if (isDayEmpty(data)) { deleteData(ds, { excludeLearningIds: changedLearningIds }); return; }
+  appStorage.setItem(key, JSON.stringify({
+    tasks: data.tasks || [], notes: data.notes || '', dayTitle: data.dayTitle || '', holiday: !!data.holiday,
+    attachments: data.attachments || [], learnings: data.learnings || [], habits: data.habits || [],
+    textCalendar: Array.isArray(data.textCalendar) ? data.textCalendar.filter((x) => typeof x === 'string' && x.trim()) : []
+  }));
+  setLocalKeyTimestamp(key, now);
+}
+
+export async function moveLearningsBatch(rawItems, resolveToDate, { undoLabel = 'Move learnings', silent = false } = {}) {
+  if (!Array.isArray(rawItems) || !rawItems.length) return 0;
+  flushDebounced();
+  if (!silent) pushUndo(undoLabel);
+
+  const needsIndex = rawItems.some((it) => !it?.sourceDate);
+  const idxMap = needsIndex ? new Map(getLearningIndex().map((x) => [x.id, x])) : null;
+  const remByDate = new Map(), addByDate = new Map(), targetById = new Map(), touched = new Set(), movedIds = [];
+  const now = Date.now();
+
+  for (const req of rawItems) {
+    if (!req?.id) continue;
+    let src = req.sourceDate, lObj = src ? getData(src)?.learnings?.find((x) => x.id === req.id) : null;
+    if (!lObj) {
+      const idxHit = idxMap?.get(req.id) || findLearningById(req.id);
+      if (idxHit) { src = idxHit._sourceDate || idxHit.dateStr; lObj = getData(src)?.learnings?.find((x) => x.id === req.id) || idxHit.learning || idxHit; }
+    }
+    if (!lObj || !src) continue;
+    const toDate = typeof resolveToDate === 'function' ? resolveToDate({ id: req.id, learning: lObj, originDate: src }) : resolveToDate;
+    if (!toDate || toDate === src) continue;
+    if (!remByDate.has(src)) remByDate.set(src, new Set());
+    remByDate.get(src).add(req.id);
+    if (!addByDate.has(toDate)) addByDate.set(toDate, []);
+    addByDate.get(toDate).push({ ...lObj, currentDate: toDate, dateStr: toDate, updatedAt: now, movedAt: now });
+    targetById.set(req.id, toDate);
+    touched.add(src); touched.add(toDate);
+    movedIds.push({ id: req.id, from: src, to: toDate });
+  }
+
+  if (!movedIds.length) return 0;
+
+  let deadline = (globalThis.performance?.now?.() || Date.now()) + 50;
+  for (const ds of touched) {
+    const remSet = remByDate.get(ds), adds = addByDate.get(ds) || [];
+    const base = structuredClone(getData(ds) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] });
+    const addIds = new Set(adds.map((x) => x.id));
+    let nextLearnings = (base.learnings || []).filter((x) => x?.id && !(remSet?.has(x.id)) && !addIds.has(x.id));
+    if (adds.length) nextLearnings = nextLearnings.concat(adds);
+    base.learnings = nextLearnings;
+    const changedOnDs = [...(remSet ? remSet : []), ...adds.map((x) => x.id)];
+    writeDayRecordPreserveEntities(ds, base, changedOnDs);
+    if ((globalThis.performance?.now?.() || Date.now()) >= deadline) {
+      await yieldToMain();
+      deadline = (globalThis.performance?.now?.() || Date.now()) + 50;
+    }
+  }
+
+  pruneEisenItemsBatch('learning', targetById);
+  if (!silent) {
+    state.currentDataCache = null;
+    clearLearningSelections();
+    closeLearningModal();
+    emit('learning:moved', { dates: Array.from(touched), count: movedIds.length });
+    emit('data:mutated', { source: 'learnings', dates: Array.from(touched), reason: 'move-learning-batch' });
+    renderLearningsSection();
+    showSaved();
+    scheduleCloudPush(100);
+  }
+  return movedIds.length;
+}
+
 export function moveLearningBetweenDates(learningId, a, b, c) {
   flushDebounced();
   const hasFrom = typeof b === 'string', toDate = hasFrom ? b : a, opts = (hasFrom ? c : b) || {};
@@ -976,14 +1075,12 @@ export function moveLearningBetweenDates(learningId, a, b, c) {
     const d = structuredClone(getData(ds));
     if (!d?.learnings?.some((x) => x.id === learningId)) continue;
     d.learnings = d.learnings.filter((x) => x.id !== learningId);
-    if (isDayEmpty(d)) deleteData(ds, { excludeLearningIds: [learningId] }); else saveData(ds, d);
+    writeDayRecordPreserveEntities(ds, d, []);
   }
   const toData = structuredClone(getData(toDate) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] });
   toData.learnings = (toData.learnings || []).filter((x) => x.id !== learningId);
   toData.learnings.push({ ...found.learning, currentDate: toDate, dateStr: toDate, updatedAt: Date.now(), movedAt: Date.now() });
-  saveData(toDate, toData);
-  setLocalKeyTimestamp(`td_${fromDate}`, Date.now());
-  setLocalKeyTimestamp(`td_${toDate}`, Date.now());
+  writeDayRecordPreserveEntities(toDate, toData, [learningId]);
   pruneEisenItemGlobal('learning', learningId, toDate);
   state.selectedLearningKeys.clear();
   if (!opts.silent) {
@@ -993,6 +1090,17 @@ export function moveLearningBetweenDates(learningId, a, b, c) {
     scheduleCloudPush(100);
   }
   return true;
+}
+
+export function saveDayNotesFast(ds, { notes = '', dayTitle = '', holiday = false } = {}) {
+  if (!ds) return;
+  const now = Date.now(), cur = structuredClone(getData(ds) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [], textCalendar: [] });
+  const next = { ...cur, notes, dayTitle, holiday: !!holiday };
+  if (isDayEmpty(next)) { deleteData(ds); return; }
+  appStorage.setItem(`note_${ds}`, JSON.stringify({ dateStr: ds, notes, dayTitle, holiday: !!holiday, updatedAt: now }));
+  setLocalKeyTimestamp(`note_${ds}`, now);
+  appStorage.setItem(KEYS.STORAGE_PREFIX + ds, JSON.stringify(next));
+  setLocalKeyTimestamp(KEYS.STORAGE_PREFIX + ds, now);
 }
 
 export function getCurrentData() {
@@ -1006,7 +1114,7 @@ export function getCurrentData() {
   return { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [], textCalendar: [] };
 }
 
-export function saveCurrentData(data) {
+export function saveCurrentData(data, { noteOnly = false } = {}) {
   const activeId = (document.activeElement?.classList?.contains?.('task-text')) ? document.activeElement.dataset?.id : null;
   const allTasks = Array.isArray(data.tasks) ? data.tasks : [];
   const persisted = { ...data, tasks: allTasks.filter((t) => t.text && t.text.trim() !== '') };
@@ -1017,12 +1125,20 @@ export function saveCurrentData(data) {
   const cachedTasks = activeId ? allTasks.filter((t) => (t.text && t.text.trim() !== '') || t.id === activeId) : persisted.tasks;
   state.currentDataCache = structuredClone({ ...persisted, tasks: cachedTasks });
   if (state.selectionMode === 'daily' && state.selectedDateStr) {
+    if (noteOnly) {
+      saveDayNotesFast(state.selectedDateStr, persisted);
+      emit('ui:saved');
+      updateCellDayTitleFast(state.selectedDateStr, persisted.dayTitle || '');
+      emit('data:mutated', { source: 'note-only', reason: 'note-only', dates: [state.selectedDateStr] });
+      return;
+    }
     if (!isDayEmpty(persisted)) saveData(state.selectedDateStr, persisted); else deleteData(state.selectedDateStr);
     emit('ui:saved');
     emit('cell:update', { dateStr: state.selectedDateStr, pop: true });
   } else if (state.selectionMode === 'weekly' && state.selectedWeekId) {
     if (persisted.tasks?.length || persisted.notes?.trim()) saveWeekData(state.selectedWeekId, persisted); else deleteWeekData(state.selectedWeekId);
     emit('ui:saved');
+    if (noteOnly) { emit('data:mutated', { source: 'note-only', reason: 'note-only', weekId: state.selectedWeekId }); return; }
     emit('week:update', { weekId: state.selectedWeekId, pop: true, skipDetail: true });
   }
   emit('data:mutated', { source: 'save-current', reason: 'save-current' });
@@ -2368,25 +2484,13 @@ function computeSelectedDur(keys) {
   }, 0);
 }
 
-function deferLearning(id, days, sourceDate) {
-  flushDebounced(); pushUndo('Defer learning');
-  let found = sourceDate ? (() => { const it = getData(sourceDate)?.learnings?.find((x) => x.id === id); return it ? { dateStr: sourceDate, learning: it } : null; })() : null;
-  if (!found) found = findLearningById(id); if (!found) return;
-  const l = { ...found.learning }, originDate = found.dateStr;
-  const base = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : (l.currentDate || originDate || getTodayStr());
-  let newDate = addDaysToDateStr(base, days); if (days > 0 && newDate <= base) newDate = addDaysToDateStr(base, 1);
-  getLearningIndex().forEach((it) => {
-    if (it.id === id && it._sourceDate !== newDate) {
-      const d = structuredClone(getData(it._sourceDate));
-      if (d?.learnings?.some((x) => x.id === id)) { d.learnings = d.learnings.filter((x) => x.id !== id); saveLearningDateRecord(it._sourceDate, d); }
-    }
-  });
-  const td = structuredClone(getData(newDate) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] });
-  td.learnings = (td.learnings || []).filter((x) => x.id !== id); l.currentDate = newDate; td.learnings.push(l); saveData(newDate, td);
-  pruneEisenItemGlobal('learning', id, newDate); clearLearningSelections(); closeLearningModal();
-  emit('learning:moved', { learningId: id, from: originDate, to: newDate });
-  emit('data:mutated', { source: 'learnings', dates: [originDate, sourceDate, newDate].filter(Boolean) });
-  renderLearningsSection(); showSaved(); scheduleCloudPush(100);
+async function deferLearning(id, days, sourceDate) {
+  const computeTarget = ({ learning, originDate }) => {
+    const base = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : (learning.currentDate || originDate || getTodayStr());
+    let nd = addDaysToDateStr(base, days); if (days > 0 && nd <= base) nd = addDaysToDateStr(base, 1);
+    return nd;
+  };
+  await moveLearningsBatch([{ id, sourceDate }], computeTarget, { undoLabel: 'Defer learning' });
 }
 
 export function markLearningDone(id, storageDate) {
@@ -2818,7 +2922,18 @@ function initLearnings() {
       if (kind === 'bulk-deck') { e.stopPropagation(); return openDeckPickerMenu(btn, null, null, keys); }
       if (kind === 'bulk-clear') return clearLearningSelections();
       if (kind === 'bulk-done') { if (!confirm(`Mark ${keys.length} learning(s) as done?`)) return; const ops = keys.slice(); state.selectedLearningKeys.clear(); ops.forEach((k) => { const i = k.lastIndexOf('|'); if (i > -1) markLearningDone(k.slice(0, i), k.slice(i + 1)); }); return renderLearningsSection(); }
-      if (kind === 'bulk-defer') { const m = parseInt(document.getElementById('learningBulkDeferMult')?.value || state.currentLearningDeferMult || 1, 10) || 1; state.currentLearningDeferMult = m; const days = parseInt(btn.dataset.days, 10) * m; if (isNaN(days)) return; const ops = keys.slice(); clearLearningSelections(); ops.forEach((k) => { const i = k.lastIndexOf('|'); if (i > -1) deferLearning(k.slice(0, i), days, k.slice(i + 1)); }); clearLearningSelections(); return renderLearningsSection(); }
+      if (kind === 'bulk-defer') {
+        const m = parseInt(document.getElementById('learningBulkDeferMult')?.value || state.currentLearningDeferMult || 1, 10) || 1;
+        state.currentLearningDeferMult = m; const days = parseInt(btn.dataset.days, 10) * m; if (isNaN(days)) return;
+        const items = keys.map((k) => { const i = k.lastIndexOf('|'); return i > -1 ? { id: k.slice(0, i), sourceDate: k.slice(i + 1) } : null; }).filter(Boolean);
+        clearLearningSelections();
+        moveLearningsBatch(items, ({ learning, originDate }) => {
+          const base = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : (learning.currentDate || originDate || getTodayStr());
+          let nd = addDaysToDateStr(base, days); if (days > 0 && nd <= base) nd = addDaysToDateStr(base, 1);
+          return nd;
+        }, { undoLabel: `Defer ${items.length} learning${items.length === 1 ? '' : 's'}` });
+        return;
+      }
       if (kind === 'bulk-delete') { if (!confirm(`Delete ${keys.length} learning(s)?`)) return; const ops = keys.slice(); clearLearningSelections(); ops.forEach((k) => { const i = k.lastIndexOf('|'); if (i > -1) deleteLearning(k.slice(0, i), k.slice(i + 1)); }); clearLearningSelections(); return renderLearningsSection(); }
       if (!keys.length) return;
       const idx = keys[0].lastIndexOf('|'), id = keys[0].slice(0, idx), src = keys[0].slice(idx + 1);
@@ -2911,7 +3026,7 @@ function initLearnings() {
   on('sync:applied', (p) => { if (!p?.skipActiveEditor) renderLearningsSection(); });
   on('undo:restored', renderLearningsSection);
   on('date:selected', () => { activeAddedHighlightId = null; renderLearningsSection(); });
-  on('data:mutated', (p) => { if (p?.source !== 'learnings') renderLearningsSection(); });
+  on('data:mutated', (p) => { if (p?.source !== 'learnings' && p?.source !== 'note-only') renderLearningsSection(); });
 }
 
 // ============================================================================
@@ -2933,7 +3048,7 @@ function gatherDetailData() {
 function performDetailSave() {
   clearTimeout(debounceTimer); debounceTimer = null;
   if (state.isUpdatingFromCode || (state.selectionMode === 'daily' && !state.selectedDateStr) || (state.selectionMode === 'weekly' && !state.selectedWeekId)) return;
-  saveCurrentData(gatherDetailData());
+  saveCurrentData(gatherDetailData(), { noteOnly: true });
 }
 function scheduleDetailSave() { showSavingPending(); clearTimeout(debounceTimer); debounceTimer = setTimeout(() => { debounceTimer = null; performDetailSave(); }, DEBOUNCE_MS); }
 registerFlushHandler(() => { if (debounceTimer) performDetailSave(); });
@@ -3013,7 +3128,7 @@ function initDetailPanel() {
     const hdr = sec.querySelector(':scope > .ui-section-header'), body = sec.querySelector(':scope > .ui-section-body');
     if (!hdr || !body) return;
     const id = sec.id || (`sec_${Math.random().toString(36).slice(2)}`); sec.id = id;
-    const collapsedDefault = id !== 'calendarSection';
+    const collapsedDefault = id !== 'calendarSection' && id !== 'learningsSection';
     sec.classList.toggle('collapsed', collapsedDefault);
     hdr.setAttribute('role', 'button'); hdr.setAttribute('tabindex', '0'); hdr.setAttribute('aria-expanded', collapsedDefault ? 'false' : 'true');
     const toggle = () => { const next = !sec.classList.contains('collapsed'); sec.classList.toggle('collapsed', next); setUiSectionState(id, next); hdr.setAttribute('aria-expanded', next ? 'false' : 'true'); };
@@ -3051,11 +3166,21 @@ function initDetailPanel() {
   });
   document.getElementById('detailDate')?.addEventListener('click', (e) => { if (e.target.closest('.detail-close-btn')) { e.preventDefault(); handleCloseWithBackup(); } });
   ['inputNotes', 'inputNotesWeek'].forEach((id) => document.getElementById(id)?.addEventListener('input', () => { if (!state.isUpdatingFromCode) scheduleDetailSave(); }));
-  document.getElementById('inputDayTitle')?.addEventListener('input', () => { if (!state.isUpdatingFromCode && state.selectionMode === 'daily' && state.selectedDateStr) scheduleDetailSave(); });
+  const dayTitleEl = document.getElementById('inputDayTitle');
+  const handleDayTitleInput = (e) => {
+    if (state.isUpdatingFromCode || state.selectionMode !== 'daily' || !state.selectedDateStr) return;
+    if (e?.isComposing) return;
+    const val = (dayTitleEl?.value ?? '').trim();
+    if (state.currentDataCache) state.currentDataCache.dayTitle = val;
+    updateCellDayTitleFast(state.selectedDateStr, val);
+    scheduleDetailSave();
+  };
+  dayTitleEl?.addEventListener('input', handleDayTitleInput);
+  dayTitleEl?.addEventListener('compositionend', handleDayTitleInput);
   on('detail:schedule-save', () => scheduleDetailSave());
   on('ui:section-expanded', ({ id }) => setUiSectionState(id, false));
   on('data:mutated', (p) => {
-    if (p?.source === 'storage' || p?.source === 'wtb' || p?.source === 'save-current' || p?.source === 'learnings') return;
+    if (p?.source === 'storage' || p?.source === 'wtb' || p?.source === 'save-current' || p?.source === 'learnings' || p?.source === 'note-only') return;
     if (state.selectionMode === 'daily' && state.selectedDateStr && (!p?.dates || p.dates.includes(state.selectedDateStr))) {
       updateDetailPanel(getData(state.selectedDateStr) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] }, state.selectedDateStr);
     }
@@ -3124,7 +3249,97 @@ function renderStats(md, ld) {
   for (const ds in md) tp += getTaskStats(md[ds]).pending;
   for (const k in ld) if (typeof ld[k] === 'number') tdl += ld[k];
   const elL = document.getElementById('statDueLearnings'), elT = document.getElementById('statDueTasks');
+  const cL = document.getElementById('cornerStatDueLearnings'), cT = document.getElementById('cornerStatDueTasks');
   if (elL) elL.textContent = String(tdl); if (elT) elT.textContent = String(tp);
+  if (cL) cL.textContent = String(tdl); if (cT) cT.textContent = String(tp);
+}
+
+let isCalendarExpanded = appStorage.getItem(KEYS.CAL_EXPANDED) === '1';
+
+function updateCellDayTitleFast(ds, title) {
+  if (!ds) return;
+  const trimmed = String(title || '').trim();
+  const cell = document.querySelector(`#calendarGrid [data-date="${ds}"]`);
+  if (cell && state.viewMode === 'main') {
+    let elT = cell.querySelector('.cell-day-title');
+    if (trimmed) {
+      if (!elT) { elT = document.createElement('div'); elT.className = 'cell-day-title'; cell.prepend(elT); }
+      elT.textContent = trimmed;
+      elT.title = trimmed;
+    } else if (elT) elT.remove();
+  }
+  const cBtn = document.querySelector(`#cornerCalGrid [data-date="${ds}"]`);
+  if (cBtn) {
+    const s = getTaskStats(getData(ds));
+    const parts = [getShortDate(ds)];
+    if (trimmed) parts.push(trimmed);
+    if (s.total > 0) parts.push(`${s.done}/${s.total} tasks`);
+    cBtn.title = parts.join(' \u00b7 ');
+  }
+}
+
+function renderCornerCalendar(md = getMonthData(state.currentYear, state.currentMonth), ld = null) {
+  const grid = document.getElementById('cornerCalGrid'), title = document.getElementById('cornerCalTitle');
+  if (!grid) return;
+  if (title) title.textContent = new Date(state.currentYear, state.currentMonth - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const dim = getDaysInMonth(state.currentYear, state.currentMonth), off = getFirstDayOffset(state.currentYear, state.currentMonth);
+  const total = Math.ceil((off + dim) / 7) * 7, ts = getTodayStr();
+  const lMap = ld || computeLearningDueMap(state.currentYear, state.currentMonth);
+  let html = '';
+  for (let i = 0; i < total; i++) {
+    if (i < off || i >= off + dim) { html += '<div class="corner-day-empty"></div>'; continue; }
+    const day = i - off + 1, ds = formatDateStr(state.currentYear, state.currentMonth, day);
+    const data = md[ds], s = getTaskStats(data), lCnt = lMap?.[ds] || 0;
+    const cls = ['corner-day-btn'];
+    if (ds === ts) cls.push('today');
+    if (state.selectionMode === 'daily' && ds === state.selectedDateStr) cls.push('selected');
+    if (s.total > 0) cls.push(s.done === s.total ? 'all-done' : (ds < ts ? 'overdue' : 'some-pending'));
+    else if (lCnt > 0) cls.push('some-pending');
+    const tipParts = [getShortDate(ds)];
+    if (data?.dayTitle?.trim()) tipParts.push(data.dayTitle.trim());
+    if (s.total > 0) tipParts.push(`${s.done}/${s.total} tasks`);
+    if (lCnt > 0) tipParts.push(`${lCnt} learning${lCnt === 1 ? '' : 's'}`);
+    html += `<button type="button" class="${cls.join(' ')}" data-date="${ds}" title="${escapeHtml(tipParts.join(' \u00b7 '))}"><span>${day}</span>${(s.total > 0 || lCnt > 0) ? '<span class="corner-day-dot"></span>' : ''}</button>`;
+  }
+  grid.innerHTML = html;
+  renderCornerWeeks(md);
+}
+
+function renderCornerWeeks(md = getMonthData(state.currentYear, state.currentMonth)) {
+  const wkCol = document.getElementById('cornerWeekCol'); if (!wkCol) return;
+  wkCol.innerHTML = computeWeeksForMonth(state.currentYear, state.currentMonth).map((w) => {
+    let dt = 0, dd = 0;
+    (w.dates || []).forEach((ds) => { if (md[ds]) { const s = getTaskStats(md[ds]); dt += s.total; dd += s.done; } });
+    const ws = getTaskStats(getWeekData(w.id)), ct = dt + ws.total, cd = dd + ws.done;
+    const sel = state.selectionMode === 'weekly' && state.selectedWeekId === w.id;
+    return `<button type="button" class="corner-week-btn${sel ? ' selected' : ''}" data-week="${w.id}" title="Week ${w.weekNum} (${cd}/${ct} done)">W${w.weekNum}</button>`;
+  }).join('');
+}
+
+function setCalendarExpanded(expand, { persist = true, skipFocus = false, skipTransition = false } = {}) {
+  const stage = document.getElementById('workspaceStage'), next = !!expand;
+  isCalendarExpanded = next;
+  if (persist) appStorage.setItem(KEYS.CAL_EXPANDED, next ? '1' : '0');
+  const applyState = () => {
+    stage?.classList.toggle('is-collapsed', !next);
+    document.getElementById('btnExpandCalendar')?.setAttribute('aria-expanded', String(next));
+    if (!next) renderCornerCalendar();
+  };
+  if (!skipTransition && typeof document.startViewTransition === 'function' && stage) {
+    stage.classList.add(next ? 'vt-corner-cal' : 'vt-full-cal');
+    const vt = document.startViewTransition(() => {
+      stage.classList.remove('vt-corner-cal', 'vt-full-cal');
+      stage.classList.add(next ? 'vt-full-cal' : 'vt-corner-cal');
+      applyState();
+    });
+    vt.finished.finally(() => {
+      stage.classList.remove('vt-corner-cal', 'vt-full-cal');
+      if (!skipFocus) (next ? document.getElementById('btnCollapseCalendar') : document.getElementById('btnExpandCalendar'))?.focus({ preventScroll: true });
+    });
+  } else {
+    applyState();
+    if (!skipFocus) (next ? document.getElementById('btnCollapseCalendar') : document.getElementById('btnExpandCalendar'))?.focus({ preventScroll: true });
+  }
 }
 
 export function renderCalendar(opts = {}) {
@@ -3148,7 +3363,7 @@ export function renderCalendar(opts = {}) {
   }
   grid.innerHTML = html;
   if (isMagnifierOn) syncMagnifierClone();
-  renderWeekColumn(md); renderStats(md, ld); renderHabitMiniCalendar();
+  renderWeekColumn(md); renderStats(md, ld); renderCornerCalendar(md, ld); renderHabitMiniCalendar();
 }
 
 export function updateSingleCell(ds, opts = {}) {
@@ -3158,7 +3373,7 @@ export function updateSingleCell(ds, opts = {}) {
   const md = getMonthData(y, m), ld = computeLearningDueMap(y, m), b = buildCellHTML(ds, d, md, getTodayStr(), ld, computeEisenCountsMap(y, m, md, ds));
   cell.className = b.classes.join(' '); cell.innerHTML = b.inner; cell.style.cssText = b.style || '';
   if (opts.pop) { cell.classList.remove('just-saved'); void cell.offsetWidth; cell.classList.add('just-saved'); }
-  renderWeekColumn(md); renderStats(md, ld);
+  renderWeekColumn(md); renderStats(md, ld); renderCornerCalendar(md, ld);
 }
 
 export function selectDate(ds) {
@@ -3166,9 +3381,16 @@ export function selectDate(ds) {
   const pd = state.selectedDateStr, pw = state.selectedWeekId;
   state.selectedDateStr = ds; state.selectedWeekId = null; state.activeTaskId = null; clearAllSelections();
   updateDetailPanel(getData(ds) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] }, ds);
-  if (pd) document.querySelector(`#calendarGrid [data-date="${pd}"]`)?.classList.remove('selected');
-  if (pw) document.querySelector(`#weekCells [data-week="${pw}"]`)?.classList.remove('selected');
+  if (pd) {
+    document.querySelector(`#calendarGrid [data-date="${pd}"]`)?.classList.remove('selected');
+    document.querySelector(`#cornerCalGrid [data-date="${pd}"]`)?.classList.remove('selected');
+  }
+  if (pw) {
+    document.querySelector(`#weekCells [data-week="${pw}"]`)?.classList.remove('selected');
+    document.querySelector(`#cornerWeekCol [data-week="${pw}"]`)?.classList.remove('selected');
+  }
   const nc = document.querySelector(`#calendarGrid [data-date="${ds}"]`); if (nc) nc.classList.add('selected'); else renderCalendar();
+  document.querySelector(`#cornerCalGrid [data-date="${ds}"]`)?.classList.add('selected');
   renderLearningsSection(); renderHabits(); emit('date:selected', { dateStr: ds });
 }
 
@@ -3178,9 +3400,16 @@ export function selectWeek(wid) {
   const pd = state.selectedDateStr, pw = state.selectedWeekId;
   state.selectedWeekId = wid; state.selectedDateStr = null; state.activeTaskId = null; clearAllSelections();
   updateDetailPanelWeek(getWeekData(wid) || { tasks: [], notes: '' }, wid);
-  if (pd) document.querySelector(`#calendarGrid [data-date="${pd}"]`)?.classList.remove('selected');
-  if (pw) document.querySelector(`#weekCells [data-week="${pw}"]`)?.classList.remove('selected');
+  if (pd) {
+    document.querySelector(`#calendarGrid [data-date="${pd}"]`)?.classList.remove('selected');
+    document.querySelector(`#cornerCalGrid [data-date="${pd}"]`)?.classList.remove('selected');
+  }
+  if (pw) {
+    document.querySelector(`#weekCells [data-week="${pw}"]`)?.classList.remove('selected');
+    document.querySelector(`#cornerWeekCol [data-week="${pw}"]`)?.classList.remove('selected');
+  }
   document.querySelector(`#weekCells [data-week="${wid}"]`)?.classList.add('selected');
+  document.querySelector(`#cornerWeekCol [data-week="${wid}"]`)?.classList.add('selected');
   renderLearningsSection(); renderHabits(); emit('date:selected', { weekId: wid });
 }
 
@@ -3231,10 +3460,49 @@ function syncMagnifierClone() {
   scaler.appendChild(clone); updateMagnifierPosition(magnifierX, magnifierY);
 }
 
+function bindDateDropContainer(container, cellSelector) {
+  if (!container) return;
+  container.addEventListener('dragover', (e) => {
+    if (state.viewMode === 'people-text') return;
+    const cell = e.target.closest(cellSelector), types = e.dataTransfer?.types;
+    if (!cell || !types || (!types.includes(MIME.TASK) && !types.includes(MIME.LEARNING))) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    container.querySelectorAll(`${cellSelector}.task-drop-target`).forEach((n) => { if (n !== cell) n.classList.remove('task-drop-target'); });
+    cell.classList.add('task-drop-target');
+  });
+  container.addEventListener('dragleave', (e) => { const c = e.target.closest(cellSelector); if (c && !c.contains(e.relatedTarget)) c.classList.remove('task-drop-target'); });
+  container.addEventListener('drop', async (e) => {
+    const cell = e.target.closest(cellSelector); if (!cell) return;
+    container.querySelectorAll(`${cellSelector}.task-drop-target`).forEach((n) => n.classList.remove('task-drop-target'));
+    const types = e.dataTransfer?.types, targetDate = cell.getAttribute('data-date'); if (!targetDate) return;
+    if (types?.includes(MIME.TASK)) {
+      e.preventDefault(); e.stopPropagation();
+      let payload; try { payload = JSON.parse(e.dataTransfer.getData(MIME.TASK)); } catch { return; }
+      const fromDate = payload?.sourceDate || (state.selectionMode === 'daily' ? state.selectedDateStr : null);
+      if (!payload?.taskId || targetDate === fromDate) return;
+      pushUndo(`Move task to ${getShortDate(targetDate)}`);
+      if (moveTaskBetweenDates(payload.taskId, fromDate, targetDate)) { showToast(`\ud83d\udcc5 Task moved to ${getShortDate(targetDate)}`); renderCalendar(); if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr); }
+    } else if (types?.includes(MIME.LEARNING)) {
+      e.preventDefault(); e.stopPropagation();
+      let payload; try { payload = JSON.parse(e.dataTransfer.getData(MIME.LEARNING)); } catch { return; }
+      if (!payload?.learningId || targetDate === payload.sourceDate) return;
+      const pk = `${payload.learningId}|${payload.sourceDate || ''}`;
+      const items = (state.selectedLearningKeys.size > 0 && state.selectedLearningKeys.has(pk))
+        ? Array.from(state.selectedLearningKeys).map((k) => { const i = k.lastIndexOf('|'); return i > -1 ? { id: k.slice(0, i), sourceDate: k.slice(i + 1) } : null; }).filter(Boolean)
+        : [{ id: payload.learningId, sourceDate: payload.sourceDate }];
+      const moved = await moveLearningsBatch(items, targetDate, { undoLabel: `Move learning${items.length > 1 ? 's' : ''} to ${getShortDate(targetDate)}` });
+      if (moved) { if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr); showToast(`\ud83d\udcda ${moved} learning${moved === 1 ? '' : 's'} moved to ${getShortDate(targetDate)}`); }
+    }
+  });
+}
+
 function initCalendar() {
   const grid = document.getElementById('calendarGrid'), weekCells = document.getElementById('weekCells'), lens = document.getElementById('calendarMagnifierLens');
+  const cGrid = document.getElementById('cornerCalGrid'), cWeekCol = document.getElementById('cornerWeekCol');
   document.getElementById('btnPrevMonth')?.addEventListener('click', () => navigateMonth(-1));
   document.getElementById('btnNextMonth')?.addEventListener('click', () => navigateMonth(1));
+  document.getElementById('btnCornerPrev')?.addEventListener('click', () => navigateMonth(-1));
+  document.getElementById('btnCornerNext')?.addEventListener('click', () => navigateMonth(1));
   if (grid) {
     grid.addEventListener('click', (e) => {
       const ds = e.target.closest('.calendar-cell:not(.empty)')?.getAttribute('data-date'); if (ds) selectDate(ds);
@@ -3246,40 +3514,17 @@ function initCalendar() {
       ensureLazy().then((L) => state.viewMode === 'panchanga' ? L.openPanchangaModal(ds) : L.openEisenModal(ds));
     });
     grid.addEventListener('pointerdown', (e) => { if (isMagnifierOn) { const c = e.target.closest('.calendar-cell:not(.empty)'); if (c) { const r = c.getBoundingClientRect(); updateMagnifierPosition(r.left + r.width / 2, r.top + r.height / 2); } } });
-    grid.addEventListener('dragover', (e) => {
-      if (state.viewMode === 'people-text') return;
-      const cell = e.target.closest('.calendar-cell:not(.empty)'), types = e.dataTransfer?.types;
-      if (!cell || !types || (!types.includes(MIME.TASK) && !types.includes(MIME.LEARNING))) return;
-      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
-      grid.querySelectorAll('.calendar-cell.task-drop-target').forEach((n) => { if (n !== cell) n.classList.remove('task-drop-target'); });
-      cell.classList.add('task-drop-target');
-    });
-    grid.addEventListener('dragleave', (e) => { const c = e.target.closest('.calendar-cell'); if (c && !c.contains(e.relatedTarget)) c.classList.remove('task-drop-target'); });
-    grid.addEventListener('drop', (e) => {
-      const cell = e.target.closest('.calendar-cell:not(.empty)'); if (!cell) return;
-      grid.querySelectorAll('.calendar-cell.task-drop-target').forEach((n) => n.classList.remove('task-drop-target'));
-      const types = e.dataTransfer?.types, targetDate = cell.getAttribute('data-date'); if (!targetDate) return;
-      if (types?.includes(MIME.TASK)) {
-        e.preventDefault(); e.stopPropagation();
-        let payload; try { payload = JSON.parse(e.dataTransfer.getData(MIME.TASK)); } catch { return; }
-        const fromDate = payload?.sourceDate || (state.selectionMode === 'daily' ? state.selectedDateStr : null);
-        if (!payload?.taskId || targetDate === fromDate) return;
-        pushUndo(`Move task to ${getShortDate(targetDate)}`);
-        if (moveTaskBetweenDates(payload.taskId, fromDate, targetDate)) { showToast(`\ud83d\udcc5 Task moved to ${getShortDate(targetDate)}`); renderCalendar(); if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr); }
-      } else if (types?.includes(MIME.LEARNING)) {
-        e.preventDefault(); e.stopPropagation();
-        let payload; try { payload = JSON.parse(e.dataTransfer.getData(MIME.LEARNING)); } catch { return; }
-        if (!payload?.learningId || targetDate === payload.sourceDate) return;
-        pushUndo(`Move learning to ${getShortDate(targetDate)}`);
-        const pk = `${payload.learningId}|${payload.sourceDate || ''}`;
-        if (state.selectedLearningKeys.size > 0 && state.selectedLearningKeys.has(pk)) {
-          const ops = Array.from(state.selectedLearningKeys); clearLearningSelections(); let moved = 0;
-          ops.forEach((k) => { const i = k.lastIndexOf('|'); if (i > -1 && moveLearningBetweenDates(k.slice(0, i), k.slice(i + 1), targetDate, { silent: true })) moved++; });
-          if (moved) { renderCalendar(); renderLearningsSection(); renderLearningsToolbar(); if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr); showToast(`\ud83d\udcda ${moved} learning(s) moved to ${getShortDate(targetDate)}`); }
-        } else { clearLearningSelections(); if (moveLearningBetweenDates(payload.learningId, payload.sourceDate, targetDate)) { renderCalendar(); renderLearningsSection(); if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr); showToast(`\ud83d\udcda Learning moved to ${getShortDate(targetDate)}`); } }
-      }
-    });
+    bindDateDropContainer(grid, '.calendar-cell:not(.empty)');
   }
+  if (cGrid) {
+    cGrid.addEventListener('click', (e) => { const ds = e.target.closest('.corner-day-btn')?.getAttribute('data-date'); if (ds) selectDate(ds); });
+    cGrid.addEventListener('dblclick', (e) => { const ds = e.target.closest('.corner-day-btn')?.getAttribute('data-date'); if (ds) ensureLazy().then((L) => L.openEisenModal(ds)); });
+    bindDateDropContainer(cGrid, '.corner-day-btn[data-date]');
+  }
+  cWeekCol?.addEventListener('click', (e) => { const wid = e.target.closest('.corner-week-btn')?.getAttribute('data-week'); if (wid) selectWeek(wid); });
+  cWeekCol?.addEventListener('dblclick', (e) => { const wid = e.target.closest('.corner-week-btn')?.getAttribute('data-week'); if (wid) { e.preventDefault(); e.stopPropagation(); ensureLazy().then((L) => L.openWeekTimeblocksModal(wid)); } });
+  document.getElementById('btnExpandCalendar')?.addEventListener('click', () => { document.documentElement.classList.add('tp-hydrated'); setCalendarExpanded(true); });
+  document.getElementById('btnCollapseCalendar')?.addEventListener('click', () => { document.documentElement.classList.add('tp-hydrated'); setCalendarExpanded(false); });
   weekCells?.addEventListener('click', (e) => { const wid = e.target.closest('.week-cell')?.getAttribute('data-week'); if (wid) selectWeek(wid); });
   weekCells?.addEventListener('dblclick', (e) => { const wid = e.target.closest('.week-cell')?.getAttribute('data-week'); if (wid) { e.preventDefault(); e.stopPropagation(); ensureLazy().then((L) => L.openWeekTimeblocksModal(wid)); } });
   document.getElementById('btnTextMagnifier')?.addEventListener('click', (e) => { e.stopPropagation(); toggleMagnifier(); });
@@ -3306,7 +3551,14 @@ function initCalendar() {
   });
   on('calendar:select-week', (p) => { if (p?.weekId) selectWeek(p.weekId); });
   on('data:mutated', (p) => { if (p?.source === 'storage' || p?.source === 'learnings' || p?.source === 'detail' || p?.source === 'eisen') renderCalendar(); });
-  on('idb:ready', () => { renderCalendar(); if (state.selectedDateStr) selectDate(state.selectedDateStr); });
+  on('idb:ready', () => {
+    if (state.viewMode === 'main') {
+      const pref = appStorage.getItem(KEYS.CAL_EXPANDED) === '1';
+      if (isCalendarExpanded !== pref) setCalendarExpanded(pref, { persist: false, skipFocus: true, skipTransition: true });
+    }
+    renderCalendar();
+    if (state.selectedDateStr && !isUserEditing()) selectDate(state.selectedDateStr);
+  });
   on('sync:applied', (p) => {
     renderCalendar();
     if (!p?.skipActiveEditor) {
@@ -3335,23 +3587,48 @@ function applyTheme(theme) {
   const t = THEMES.includes(theme) ? theme : 'light';
   document.documentElement.setAttribute('data-theme', t);
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', t === 'light' ? 'light dark' : 'dark');
-  const icon = document.getElementById('themeIcon'), btn = document.getElementById('btnTheme');
+  const icon = document.getElementById('themeIcon'), icIcon = document.getElementById('icThemeIcon'), btn = document.getElementById('btnTheme'), cBtn = document.getElementById('btnCornerTheme'), icBtn = document.getElementById('btnIcTheme');
   if (icon) icon.innerHTML = THEME_ICONS[t];
+  if (icIcon) icIcon.innerHTML = THEME_ICONS[t];
   if (btn) btn.title = THEME_TITLES[t];
+  if (cBtn) cBtn.title = THEME_TITLES[t];
+  if (icBtn) icBtn.title = THEME_TITLES[t];
+  lazyApi?.syncInnerCirclesTheme?.(t);
 }
 
 async function switchViewMode(mode, { skipRender = false } = {}) {
-  const valid = ['main', 'panchanga', 'people-text'].includes(mode) ? mode : 'main';
+  const valid = ['main', 'panchanga', 'people-text', 'inner-circles'].includes(mode) ? mode : 'main';
+  if (!skipRender) document.documentElement.classList.add('tp-hydrated');
   if (valid !== 'people-text') toggleMagnifier(false);
   if (valid !== 'main' && !skipRender && !lazyApi) await ensureLazy();
   state.viewMode = valid;
   state.textCalendarMode = valid === 'people-text';
   document.body.classList.toggle('panchanga-mode', valid === 'panchanga');
   document.body.classList.toggle('text-calendar-mode', valid === 'people-text');
-  [['btnPanchanga', 'panchanga'], ['btnMainView', 'main'], ['btnTextCalendar', 'people-text']].forEach(([id, v]) => {
+  document.body.classList.toggle('inner-circles-mode', valid === 'inner-circles');
+  const icStage = document.getElementById('innerCirclesStage');
+  if (icStage) icStage.hidden = valid !== 'inner-circles';
+  [['btnPanchanga', 'panchanga'], ['btnMainView', 'main'], ['btnTextCalendar', 'people-text'], ['btnInnerCircles', 'inner-circles']].forEach(([id, v]) => {
     const b = document.getElementById(id); b?.classList.toggle('active', valid === v); b?.setAttribute('aria-pressed', valid === v ? 'true' : 'false');
   });
+  document.querySelectorAll('[data-switch-view]').forEach((b) => {
+    const active = b.dataset.switchView === valid;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   document.getElementById('viewModeToggle')?.setAttribute('data-active-view', valid);
+  if (valid === 'inner-circles') {
+    const curTheme = document.documentElement.getAttribute('data-theme') || 'light';
+    const L = await ensureLazy();
+    L.mountInnerCircles?.(curTheme);
+    return;
+  }
+  if (valid === 'panchanga' || valid === 'people-text') {
+    if (!isCalendarExpanded) setCalendarExpanded(true, { persist: false, skipFocus: true, skipTransition: true });
+  } else {
+    const pref = appStorage.getItem(KEYS.CAL_EXPANDED) === '1';
+    if (isCalendarExpanded !== pref) setCalendarExpanded(pref, { persist: false, skipFocus: true, skipTransition: true });
+  }
   if (skipRender) return;
   if (state.selectionMode !== 'daily') selectDate(state.selectedDateStr || getTodayStr());
   else if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr);
@@ -3359,18 +3636,27 @@ async function switchViewMode(mode, { skipRender = false } = {}) {
 }
 
 function bindGlobalEvents() {
-  document.getElementById('btnTheme')?.addEventListener('click', () => {
+  const cycleTheme = () => {
     const cur = document.documentElement.getAttribute('data-theme') || 'light', next = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
     appStorage.setItem(KEYS.THEME, next); applyTheme(next);
-  });
+  };
+  document.getElementById('btnTheme')?.addEventListener('click', cycleTheme);
+  document.getElementById('btnCornerTheme')?.addEventListener('click', cycleTheme);
   document.getElementById('statsHeader')?.addEventListener('click', () => {
     const bar = document.getElementById('statsBar'); if (!bar) return;
     bar.classList.toggle('collapsed'); appStorage.setItem(KEYS.STATS_COLLAPSED, bar.classList.contains('collapsed') ? '1' : '0');
   });
-  document.getElementById('btnToday')?.addEventListener('click', () => { goToToday(); ensureLazy().then((L) => L.openTodayAgendaModal()); });
+  const handleTodayClick = () => { goToToday(); ensureLazy().then((L) => L.openTodayAgendaModal()); };
+  document.getElementById('btnToday')?.addEventListener('click', handleTodayClick);
+  document.getElementById('btnCornerToday')?.addEventListener('click', handleTodayClick);
   document.getElementById('btnPanchanga')?.addEventListener('click', () => switchViewMode('panchanga'));
   document.getElementById('btnMainView')?.addEventListener('click', () => switchViewMode('main'));
   document.getElementById('btnTextCalendar')?.addEventListener('click', () => switchViewMode('people-text'));
+  document.getElementById('btnInnerCircles')?.addEventListener('click', () => switchViewMode('inner-circles'));
+  document.addEventListener('click', (e) => {
+    const sv = e.target.closest('[data-switch-view]'); if (sv) return switchViewMode(sv.dataset.switchView);
+    const px = e.target.closest('[data-proxy-click]'); if (px) return document.getElementById(px.dataset.proxyClick)?.click();
+  });
   document.getElementById('btnExport')?.addEventListener('click', (e) => exportJSON(e.altKey));
   const importInp = document.getElementById('importFileInput');
   document.getElementById('btnImport')?.addEventListener('click', () => importInp?.click());
@@ -3404,6 +3690,7 @@ function bindGlobalEvents() {
     if (isEditable(t) || isEditable(act)) return;
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); return performUndo(); }
     if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); return performRedo(); }
+    if (state.viewMode === 'inner-circles') return;
     if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && state.selectionMode === 'daily' && state.selectedDateStr) {
       e.preventDefault(); const next = addDaysToDateStr(state.selectedDateStr, e.key === 'ArrowLeft' ? -1 : 1), [ny, nm] = next.split('-').map(Number);
       if (ny !== state.currentYear || nm !== state.currentMonth) { state.currentYear = ny; state.currentMonth = nm; renderCalendar({ animate: true }); }
@@ -3431,11 +3718,14 @@ async function boot() {
   migrateToNormalizedEntities();
 
   initTasks(); initLearnings(); initHabits(); initCalendar(); initDetailPanel();
+  isCalendarExpanded = appStorage.getItem(KEYS.CAL_EXPANDED) === '1';
+  setCalendarExpanded(isCalendarExpanded, { persist: false, skipFocus: true, skipTransition: true });
   const today = getTodayStr(), [y, m] = today.split('-').map(Number);
   state.currentYear = y; state.currentMonth = m; state.selectedDateStr = today;
   switchViewMode('main', { skipRender: true });
   renderCalendar({ animate: true });
   selectDate(today);
+  setTimeout(() => document.documentElement.classList.add('tp-hydrated'), 450);
   bindGlobalEvents();
 
   const bToast = document.getElementById('breakToast'), hideBreak = () => { if (bToast) { bToast.classList.remove('visible'); bToast.classList.add('hiding'); setTimeout(() => bToast.classList.remove('hiding'), 350); } };

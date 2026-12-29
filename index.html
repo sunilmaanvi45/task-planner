@@ -42,52 +42,122 @@
       </div>
     </div>
 
-    <div class="calendar-panel" id="calendarPanel">
-      <div class="calendar-header">
-        <div class="header-left">
-          <button class="nav-btn" id="btnPrevMonth" aria-label="Previous month">&#10094;</button>
-          <span class="calendar-title" id="calendarTitle">June 2026</span>
-          <button class="nav-btn" id="btnNextMonth" aria-label="Next month">&#10095;</button>
-          <button class="btn-today" id="btnToday">Today</button>
-          <div class="view-mode-toggle" id="viewModeToggle" role="group" aria-label="Calendar View Mode"><button type="button" class="view-toggle-btn" id="btnPanchanga" data-view="panchanga" title="Panchanga Calendar (Vedic Muhurta &amp; Moon Phases)" aria-label="Panchanga View" aria-pressed="false">&#128334; Panchanga</button><button type="button" class="view-toggle-btn active" id="btnMainView" data-view="main" title="Main Task Calendar" aria-label="Main View" aria-pressed="true">Main</button><button type="button" class="view-toggle-btn" id="btnTextCalendar" data-view="people-text" title="People &amp; Text Calendar" aria-label="People &amp; Text View" aria-pressed="false">People &amp; Text</button></div>
+    <div class="workspace-stage is-collapsed" id="workspaceStage">
+      <section class="corner-cal-card" id="calendarCornerDock" aria-label="Compact Corner Calendar">
+        <div class="corner-cal-head">
+          <div class="corner-cal-nav">
+            <button type="button" class="corner-nav-btn" id="btnCornerPrev" aria-label="Previous Month">&#10094;</button>
+            <span class="corner-cal-title" id="cornerCalTitle">June 2026</span>
+            <button type="button" class="corner-nav-btn" id="btnCornerNext" aria-label="Next Month">&#10095;</button>
+          </div>
+          <div class="corner-cal-actions">
+            <button type="button" class="btn-today corner-today-btn" id="btnCornerToday">Today</button>
+            <button type="button" class="icon-btn corner-theme-btn" id="btnCornerTheme" title="Cycle theme" aria-label="Cycle theme">&#9788;</button>
+            <button type="button" class="corner-expand-btn" id="btnExpandCalendar" aria-expanded="false" aria-controls="calendarPanel" title="Expand Full Month Calendar">&#10530; Expand</button>
+          </div>
         </div>
-        <div class="header-right">
-          <button class="icon-btn" id="btnExport" title="Export JSON" aria-label="Export JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
-          <button class="icon-btn" id="btnExportPdf" title="Export PDF" aria-label="Export PDF"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></button>
-          <button class="icon-btn" id="btnImport" title="Import JSON" aria-label="Import JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></button>
-          <input type="file" id="importFileInput" accept="application/json,.json" style="display:none">
-          <button class="icon-btn" id="btnTheme" title="Cycle theme"><svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
-          <button class="icon-btn text-magnifier-btn" id="btnTextMagnifier" title="Magnifying Circle (Touch/Drag to read)" aria-label="Magnifying Circle" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg></button>
-          <button class="icon-btn" id="btnCloudSync" title="Cloud Sync (PC &amp; Mobile)" aria-label="Cloud Sync"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg><span class="sync-status-dot" id="syncStatusDot"></span></button>
-          <button class="icon-btn" id="btnAuthLogout" title="Logout / Account" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>
+        <div class="corner-dow-row" aria-hidden="true"><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span><span class="corner-wk-hdr">W</span></div>
+        <div class="corner-cal-body">
+          <div class="corner-cal-grid" id="cornerCalGrid" role="grid" aria-label="Select date"></div>
+          <div class="corner-week-col" id="cornerWeekCol" aria-label="Select week"></div>
         </div>
-      </div>
+      </section>
 
-      <div class="stats-bar ui-section compact" id="statsBar">
-        <div class="stats-header ui-section-header" id="statsHeader">
-          <div class="stats-header-title"><span class="stats-toggle-icon">&#9660;</span><span>Monthly Overview</span></div>
+      <section class="corner-summary-card" id="cornerSummaryDock" aria-label="Planner Overview and Mode">
+        <div class="corner-summary-modes" id="cornerViewModeToggle" role="group" aria-label="Calendar View Mode">
+          <button type="button" class="corner-mode-btn" data-switch-view="panchanga" title="Panchanga Calendar">&#128334; Panchanga</button>
+          <button type="button" class="corner-mode-btn active" data-switch-view="main" title="Main Task Calendar">Main</button>
+          <button type="button" class="corner-mode-btn" data-switch-view="people-text" title="People &amp; Text Calendar">People &amp; Text</button>
+          <button type="button" class="corner-mode-btn" data-switch-view="inner-circles" title="Inner Circles Workspace">&#11093; Inner Circles</button>
         </div>
-        <div class="stats-content ui-section-body" id="statsContent">
-          <div class="stat-item"><span class="stat-label">Due Learnings</span><span class="stat-value warning" id="statDueLearnings">0</span></div>
-          <div class="stat-item"><span class="stat-label">Due Tasks</span><span class="stat-value" id="statDueTasks">0</span></div>
+        <div class="corner-summary-stats">
+          <div class="corner-stat"><span class="corner-stat-label">Due Learnings</span><span class="corner-stat-val warning" id="cornerStatDueLearnings">0</span></div>
+          <div class="corner-stat"><span class="corner-stat-label">Due Tasks</span><span class="corner-stat-val" id="cornerStatDueTasks">0</span></div>
         </div>
-      </div>
+        <div class="corner-summary-tools">
+          <button type="button" class="icon-btn" data-proxy-click="btnExport" title="Export JSON" aria-label="Export JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
+          <button type="button" class="icon-btn" data-proxy-click="btnExportPdf" title="Export PDF" aria-label="Export PDF"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></button>
+          <button type="button" class="icon-btn" data-proxy-click="btnImport" title="Import JSON" aria-label="Import JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></button>
+          <button type="button" class="icon-btn" data-proxy-click="btnCloudSync" title="Cloud Sync (PC &amp; Mobile)" aria-label="Cloud Sync"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg><span class="sync-status-dot corner-sync-dot"></span></button>
+          <button type="button" class="icon-btn" data-proxy-click="btnAuthLogout" title="Logout / Account" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>
+        </div>
+      </section>
 
-      <div class="ui-section compact" id="calendarSection">
-        <div class="ui-section-header" role="button" tabindex="0" aria-expanded="true">
-          <div class="ui-section-title"><button class="ui-section-chevron" type="button">&#9662;</button><span>&#128197; Calendar</span></div>
+      <div class="calendar-panel" id="calendarPanel" tabindex="-1">
+        <div class="calendar-header">
+          <div class="header-left">
+            <button class="nav-btn" id="btnPrevMonth" aria-label="Previous month">&#10094;</button>
+            <span class="calendar-title" id="calendarTitle">June 2026</span>
+            <button class="nav-btn" id="btnNextMonth" aria-label="Next month">&#10095;</button>
+            <button class="btn-today" id="btnToday">Today</button>
+            <div class="view-mode-toggle" id="viewModeToggle" role="group" aria-label="Calendar View Mode"><button type="button" class="view-toggle-btn" id="btnPanchanga" data-view="panchanga" title="Panchanga Calendar (Vedic Muhurta &amp; Moon Phases)" aria-label="Panchanga View" aria-pressed="false">&#128334; Panchanga</button><button type="button" class="view-toggle-btn active" id="btnMainView" data-view="main" title="Main Task Calendar" aria-label="Main View" aria-pressed="true">Main</button><button type="button" class="view-toggle-btn" id="btnTextCalendar" data-view="people-text" title="People &amp; Text Calendar" aria-label="People &amp; Text View" aria-pressed="false">People &amp; Text</button><button type="button" class="view-toggle-btn" id="btnInnerCircles" data-view="inner-circles" title="Inner Circles Workspace" aria-label="Inner Circles View" aria-pressed="false">&#11093; Inner Circles</button></div>
+          </div>
+          <div class="header-right">
+            <button type="button" class="corner-expand-btn compact-toggle-btn" id="btnCollapseCalendar" title="Minimize calendar back to corner &amp; focus Learnings">&#10531; Compact</button>
+            <button class="icon-btn" id="btnExport" title="Export JSON" aria-label="Export JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></button>
+            <button class="icon-btn" id="btnExportPdf" title="Export PDF" aria-label="Export PDF"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></button>
+            <button class="icon-btn" id="btnImport" title="Import JSON" aria-label="Import JSON"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></button>
+            <input type="file" id="importFileInput" accept="application/json,.json" style="display:none">
+            <button class="icon-btn" id="btnTheme" title="Cycle theme"><svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+            <button class="icon-btn text-magnifier-btn" id="btnTextMagnifier" title="Magnifying Circle (Touch/Drag to read)" aria-label="Magnifying Circle" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg></button>
+            <button class="icon-btn" id="btnCloudSync" title="Cloud Sync (PC &amp; Mobile)" aria-label="Cloud Sync"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg><span class="sync-status-dot" id="syncStatusDot"></span></button>
+            <button class="icon-btn" id="btnAuthLogout" title="Logout / Account" aria-label="Logout"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>
+          </div>
         </div>
-        <div class="ui-section-body">
-          <div class="calendar-layout">
-            <div class="calendar-main">
-              <div class="dow-row"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
-              <div class="calendar-grid" id="calendarGrid"></div>
-            </div>
-            <div class="week-column">
-              <div class="week-column-header">Weeks</div>
-              <div class="week-cells" id="weekCells"></div>
+
+        <div class="stats-bar ui-section compact" id="statsBar">
+          <div class="stats-header ui-section-header" id="statsHeader">
+            <div class="stats-header-title"><span class="stats-toggle-icon">&#9660;</span><span>Monthly Overview</span></div>
+          </div>
+          <div class="stats-content ui-section-body" id="statsContent">
+            <div class="stat-item"><span class="stat-label">Due Learnings</span><span class="stat-value warning" id="statDueLearnings">0</span></div>
+            <div class="stat-item"><span class="stat-label">Due Tasks</span><span class="stat-value" id="statDueTasks">0</span></div>
+          </div>
+        </div>
+
+        <div class="ui-section compact" id="calendarSection">
+          <div class="ui-section-header" role="button" tabindex="0" aria-expanded="true">
+            <div class="ui-section-title"><button class="ui-section-chevron" type="button">&#9662;</button><span>&#128197; Calendar</span></div>
+          </div>
+          <div class="ui-section-body">
+            <div class="calendar-layout">
+              <div class="calendar-main">
+                <div class="dow-row"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
+                <div class="calendar-grid" id="calendarGrid"></div>
+              </div>
+              <div class="week-column">
+                <div class="week-column-header">Weeks</div>
+                <div class="week-cells" id="weekCells"></div>
+              </div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div class="learnings-section ui-section" id="learningsSection">
+        <div class="ui-section-header learnings-header" role="button" tabindex="0" aria-expanded="true">
+          <div class="ui-section-title learnings-title"><button class="ui-section-chevron" type="button">&#9662;</button><span>🧠 Learnings <span class="learnings-count" id="learningsCount"></span></span></div>
+          <div class="learnings-header-actions" data-no-collapse="1" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <div class="learnings-search-wrap" id="learningsSearchWrap">
+              <input type="text" class="learnings-search-input" id="learningsSearchInput" placeholder="&#128269; Search all learnings..." title="Search all learnings across all dates (title, content, url, deck)" autocomplete="off">
+              <button type="button" class="learnings-search-clear" id="learningsSearchClear" title="Clear search" style="display:none;">&#10005;</button>
+            </div>
+            <input type="text" class="quick-learning-input" id="quickLearningInput" placeholder="Quick add: title;duration;link" title="Quick add: title;duration;link (e.g. Docker Basics;25;https://docker.com)" autocomplete="off">
+            <select class="learnings-deck-filter" id="deckFilterSelect" title="Filter by deck"></select>
+            <button class="btn-oldest-due" id="btnOldestDue">⏳ Oldest Due</button>
+            <button class="btn-add-learning" id="btnAddLearning">+ Add</button>
+          </div>
+        </div>
+        <div class="ui-section-body" id="learningsSectionBody">
+          <div class="task-toolbar disabled" id="learningsToolbar">
+            <div class="task-toolbar-info"><span class="task-toolbar-label">Learning</span><span class="task-toolbar-title empty" id="learningsToolbarTitle">Select learnings to edit</span></div>
+            <div class="task-toolbar-actions" id="learningsToolbarActions"></div>
+          </div>
+          <div class="learnings-active-section" id="learningsActiveSection">
+            <div class="learnings-active-title">⚡ Active Learning</div>
+            <div class="learnings-grid" id="learningsActiveGrid"></div>
+          </div>
+          <div class="learnings-grid" id="learningsGrid"></div>
         </div>
       </div>
 
@@ -161,33 +231,6 @@
               </aside>
             </div>
           </div>
-        </div>
-      </div>
-
-      <div class="learnings-section ui-section collapsed" id="learningsSection">
-        <div class="ui-section-header learnings-header" role="button" tabindex="0" aria-expanded="false">
-          <div class="ui-section-title learnings-title"><button class="ui-section-chevron" type="button">&#9662;</button><span>🧠 Learnings <span class="learnings-count" id="learningsCount"></span></span></div>
-          <div class="learnings-header-actions" data-no-collapse="1" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <div class="learnings-search-wrap" id="learningsSearchWrap">
-              <input type="text" class="learnings-search-input" id="learningsSearchInput" placeholder="&#128269; Search all learnings..." title="Search all learnings across all dates (title, content, url, deck)" autocomplete="off">
-              <button type="button" class="learnings-search-clear" id="learningsSearchClear" title="Clear search" style="display:none;">&#10005;</button>
-            </div>
-            <input type="text" class="quick-learning-input" id="quickLearningInput" placeholder="Quick add: title;duration;link" title="Quick add: title;duration;link (e.g. Docker Basics;25;https://docker.com)" autocomplete="off">
-            <select class="learnings-deck-filter" id="deckFilterSelect" title="Filter by deck"></select>
-            <button class="btn-oldest-due" id="btnOldestDue">⏳ Oldest Due</button>
-            <button class="btn-add-learning" id="btnAddLearning">+ Add</button>
-          </div>
-        </div>
-        <div class="ui-section-body" id="learningsSectionBody">
-          <div class="task-toolbar disabled" id="learningsToolbar">
-            <div class="task-toolbar-info"><span class="task-toolbar-label">Learning</span><span class="task-toolbar-title empty" id="learningsToolbarTitle">Select learnings to edit</span></div>
-            <div class="task-toolbar-actions" id="learningsToolbarActions"></div>
-          </div>
-          <div class="learnings-active-section" id="learningsActiveSection">
-            <div class="learnings-active-title">⚡ Active Learning</div>
-            <div class="learnings-grid" id="learningsActiveGrid"></div>
-          </div>
-          <div class="learnings-grid" id="learningsGrid"></div>
         </div>
       </div>
     </div>
@@ -295,6 +338,21 @@
       </div>
     </div>
   </div>
+
+  <section class="ic-stage" id="innerCirclesStage" hidden aria-label="Inner Circles Workspace">
+    <div class="ic-bridge-bar" id="icBridgeBar">
+      <div class="view-mode-toggle ic-mode-switcher" role="group" aria-label="Calendar View Mode">
+        <button type="button" class="view-toggle-btn" data-switch-view="panchanga">&#128334; Panchanga</button>
+        <button type="button" class="view-toggle-btn" data-switch-view="main">Main</button>
+        <button type="button" class="view-toggle-btn" data-switch-view="people-text">People &amp; Text</button>
+        <button type="button" class="view-toggle-btn active" data-switch-view="inner-circles">&#11093; Inner Circles</button>
+      </div>
+      <div class="ic-bridge-actions">
+        <button type="button" class="icon-btn" id="btnIcTheme" data-proxy-click="btnTheme" title="Cycle theme" aria-label="Cycle theme"><svg id="icThemeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+      </div>
+    </div>
+    <iframe class="ic-frame" id="innerCirclesFrame" title="Inner Circles"></iframe>
+  </section>
 
   <div class="learning-modal-overlay" id="learningModalOverlay">
     <div class="learning-modal" id="learningModal">
