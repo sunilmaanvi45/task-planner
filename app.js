@@ -126,7 +126,8 @@ export const state = {
   currentTaskDeferMult: 1,
   currentLearningDeferMult: 1,
   textCalendarMode: false,
-  pendingSyncMutations: false
+  pendingSyncMutations: false,
+  sessionStartMs: Date.now()
 };
 
 export function on(topic, fn) {
@@ -740,12 +741,45 @@ export function isDayEmpty(d) {
     !d.attachments?.length && !d.learnings?.length && !d.habits?.length && !d.textCalendar?.length);
 }
 
+let dateToLearningsIdx = null, dateToLearningsIdxRev = -1;
+let cachedMetaTsRaw = null, cachedMetaTsMap = null, cachedMetaDelRaw = null, cachedMetaDelMap = null;
+const getCachedMetaTs = () => { try { const r = globalThis.localStorage?.getItem(KEYS.KEY_TIMESTAMPS) || null; if (r !== cachedMetaTsRaw || !cachedMetaTsMap) { cachedMetaTsRaw = r; cachedMetaTsMap = r ? JSON.parse(r) : {}; } return cachedMetaTsMap; } catch { return {}; } };
+const getCachedMetaDel = () => { try { const r = globalThis.localStorage?.getItem(KEYS.KEY_DELETED) || null; if (r !== cachedMetaDelRaw || !cachedMetaDelMap) { cachedMetaDelRaw = r; cachedMetaDelMap = r ? JSON.parse(r) : {}; } return cachedMetaDelMap; } catch { return {}; } };
+
+function getDateToLearningsIndex() {
+  if (dateToLearningsIdx && dateToLearningsIdxRev === dataRev) return dateToLearningsIdx;
+  const byDate = new Map(), byId = new Map();
+  for (const k of appStorage.keys()) {
+    if (!k.startsWith('lrn_')) continue;
+    try {
+      const l = JSON.parse(appStorage.getItem(k) || 'null');
+      if (!l?.id) continue;
+      byId.set(l.id, l);
+      const tgt = l.dateStr || l.currentDate;
+      if (!tgt) continue;
+      if (!byDate.has(tgt)) byDate.set(tgt, []);
+      byDate.get(tgt).push(l);
+    } catch {}
+  }
+  dateToLearningsIdx = { byDate, byId };
+  dateToLearningsIdxRev = dataRev;
+  return dateToLearningsIdx;
+}
+
+function syncCacheLearningsForDate(ds, learnings) {
+  if (state.selectionMode === 'daily' && state.selectedDateStr === ds && state.currentDataCache) {
+    state.currentDataCache.learnings = structuredClone(Array.isArray(learnings) ? learnings : []);
+  }
+}
+
 export function getData(ds) {
   if (!ds) return null;
   if (dayCacheRev !== dataRev) { dayCache.clear(); dayCacheRev = dataRev; }
   if (dayCache.has(ds)) return dayCache.get(ds);
   try {
     const delMap = getDeletedTaskIds(), locMap = getTaskLocations();
+    const metaDel = getCachedMetaDel(), metaTs = getCachedMetaTs();
+    const { byDate: lrnByDate, byId: lrnById } = getDateToLearningsIndex();
     const r = appStorage.getItem(KEYS.STORAGE_PREFIX + ds);
     const composite = r ? JSON.parse(r) : null;
     const taskMap = new Map();
@@ -765,6 +799,33 @@ export function getData(ds) {
         } catch {}
       }
     }
+    const learnMap = new Map();
+    if (composite && Array.isArray(composite.learnings)) {
+      for (const l of composite.learnings) {
+        if (!l?.id) continue;
+        const lTs = l.updatedAt || l.movedAt || l.createdAt || 0, lDel = metaDel[`lrn_${l.id}`] || 0;
+        if (lDel > 0 && lDel >= lTs) continue;
+        const rec = lrnById.get(l.id);
+        if (rec) {
+          const recDate = rec.dateStr || rec.currentDate, recTs = rec.updatedAt || rec.movedAt || 0;
+          if (recDate && recDate !== ds && recTs >= lTs) continue;
+          learnMap.set(l.id, (recTs > lTs && recDate === ds) ? rec : l);
+        } else {
+          learnMap.set(l.id, l);
+        }
+      }
+    }
+    const lrnList = lrnByDate.get(ds);
+    if (lrnList?.length) {
+      const tdKey = KEYS.STORAGE_PREFIX + ds, tdDel = metaDel[tdKey] || 0, tdTs = metaTs[tdKey] || 0;
+      for (const l of lrnList) {
+        if (learnMap.has(l.id)) continue;
+        const lTs = l.updatedAt || l.movedAt || l.createdAt || 0, lDel = metaDel[`lrn_${l.id}`] || 0;
+        if (lDel > 0 && lDel >= lTs) continue;
+        if (!composite) { if (!(tdDel > 0 && tdDel >= lTs)) learnMap.set(l.id, l); }
+        else if (lTs > tdTs) learnMap.set(l.id, l);
+      }
+    }
     let notes = composite?.notes || '', dayTitle = typeof composite?.dayTitle === 'string' ? composite.dayTitle : '';
     let holiday = !!composite?.holiday, habits = Array.isArray(composite?.habits) ? composite.habits : [];
     if (!composite) {
@@ -774,7 +835,7 @@ export function getData(ds) {
     const res = {
       tasks: Array.from(taskMap.values()), notes, dayTitle, holiday,
       attachments: Array.isArray(composite?.attachments) ? composite.attachments : [],
-      learnings: Array.isArray(composite?.learnings) ? composite.learnings : [],
+      learnings: Array.from(learnMap.values()),
       habits,
       textCalendar: Array.isArray(composite?.textCalendar) ? composite.textCalendar.filter((x) => typeof x === 'string') : []
     };
@@ -798,7 +859,9 @@ export function saveData(ds, data) {
   });
   const cleanLearnings = (Array.isArray(data.learnings) ? data.learnings : []).filter((l) => l && typeof l === 'object').map((raw) => {
     const l = raw.id ? raw : { ...raw, id: genUniqueId('l_') };
+    if (!l.currentDate) l.currentDate = ds;
     l.dateStr = ds; l.updatedAt = now;
+    clearLocalDeletedKey(`lrn_${l.id}`);
     appStorage.setItem(`lrn_${l.id}`, JSON.stringify(l));
     setLocalKeyTimestamp(`lrn_${l.id}`, now);
     return l;
@@ -814,8 +877,10 @@ export function saveData(ds, data) {
     textCalendar: Array.isArray(data.textCalendar) ? data.textCalendar.filter((x) => typeof x === 'string' && x.trim()) : []
   };
   const key = KEYS.STORAGE_PREFIX + ds;
+  clearLocalDeletedKey(key);
   appStorage.setItem(key, JSON.stringify(composite));
   setLocalKeyTimestamp(key, now);
+  syncCacheLearningsForDate(ds, cleanLearnings);
 }
 
 export function deleteData(ds, opts = {}) {
@@ -836,6 +901,7 @@ export function deleteData(ds, opts = {}) {
     });
   } catch {}
   for (const k of [`note_${ds}`, `hlog_${ds}`, KEYS.STORAGE_PREFIX + ds]) { appStorage.removeItem(k); recordLocalDeletedKey(k, now); }
+  syncCacheLearningsForDate(ds, []);
 }
 
 export function getWeekData(w) {
@@ -998,16 +1064,18 @@ function writeDayRecordPreserveEntities(ds, data, changedLearningIds = []) {
   const now = Date.now(), key = KEYS.STORAGE_PREFIX + ds;
   for (const lid of changedLearningIds) {
     const l = data.learnings?.find((x) => x.id === lid);
-    if (l) { appStorage.setItem(`lrn_${lid}`, JSON.stringify(l)); setLocalKeyTimestamp(`lrn_${lid}`, now); }
+    if (l) { clearLocalDeletedKey(`lrn_${lid}`); appStorage.setItem(`lrn_${lid}`, JSON.stringify(l)); setLocalKeyTimestamp(`lrn_${lid}`, now); }
     else { appStorage.removeItem(`lrn_${lid}`); recordLocalDeletedKey(`lrn_${lid}`, now); }
   }
   if (isDayEmpty(data)) { deleteData(ds, { excludeLearningIds: changedLearningIds }); return; }
+  clearLocalDeletedKey(key);
   appStorage.setItem(key, JSON.stringify({
     tasks: data.tasks || [], notes: data.notes || '', dayTitle: data.dayTitle || '', holiday: !!data.holiday,
     attachments: data.attachments || [], learnings: data.learnings || [], habits: data.habits || [],
     textCalendar: Array.isArray(data.textCalendar) ? data.textCalendar.filter((x) => typeof x === 'string' && x.trim()) : []
   }));
   setLocalKeyTimestamp(key, now);
+  syncCacheLearningsForDate(ds, data.learnings);
 }
 
 export async function moveLearningsBatch(rawItems, resolveToDate, { undoLabel = 'Move learnings', silent = false } = {}) {
@@ -1128,9 +1196,14 @@ export function getCurrentData() {
 
 export function saveCurrentData(data, { noteOnly = false } = {}) {
   const activeId = (document.activeElement?.classList?.contains?.('task-text')) ? document.activeElement.dataset?.id : null;
-  const allTasks = Array.isArray(data.tasks) ? data.tasks : [];
-  const persisted = { ...data, tasks: allTasks.filter((t) => t.text && t.text.trim() !== '') };
-  if (data.textCalendar === undefined && state.selectionMode === 'daily' && state.selectedDateStr) {
+  let safeData = data;
+  if (state.selectionMode === 'daily' && state.selectedDateStr) {
+    const latest = getData(state.selectedDateStr);
+    if (Array.isArray(latest?.learnings)) safeData = { ...data, learnings: structuredClone(latest.learnings) };
+  }
+  const allTasks = Array.isArray(safeData.tasks) ? safeData.tasks : [];
+  const persisted = { ...safeData, tasks: allTasks.filter((t) => t.text && t.text.trim() !== '') };
+  if (safeData.textCalendar === undefined && state.selectionMode === 'daily' && state.selectedDateStr) {
     const existing = getData(state.selectedDateStr);
     if (Array.isArray(existing?.textCalendar)) persisted.textCalendar = existing.textCalendar;
   }
@@ -1222,10 +1295,18 @@ export function deduplicateTasksAndLearnings(items, timestamps, taskLocMap, _del
   }
   let dirty = false;
   const pickWinner = (list, keyName, recordedDate) => {
-    let win = recordedDate ? list.find((x) => x.dateStr === recordedDate) : null;
-    win ||= list.find((x) => x[keyName].dateStr === x.dateStr);
-    if (!win) { list.sort((a, b) => (b[keyName].movedAt || b[keyName].updatedAt || 0) - (a[keyName].movedAt || a[keyName].updatedAt || 0) || (b.ts - a.ts) || b.dateStr.localeCompare(a.dateStr)); win = list[0]; }
-    return win;
+    if (recordedDate) {
+      const hit = list.find((x) => x.dateStr === recordedDate);
+      if (hit) return hit;
+    }
+    list.sort((a, b) => {
+      const diff = (b[keyName].movedAt || b[keyName].updatedAt || 0) - (a[keyName].movedAt || a[keyName].updatedAt || 0);
+      if (diff) return diff;
+      const matchA = a[keyName].dateStr === a.dateStr ? 1 : 0, matchB = b[keyName].dateStr === b.dateStr ? 1 : 0;
+      if (matchB !== matchA) return matchB - matchA;
+      return (b.ts - a.ts) || b.dateStr.localeCompare(a.dateStr);
+    });
+    return list[0];
   };
   for (const [tid, list] of taskOcc) {
     if (list.length <= 1) continue;
@@ -1423,7 +1504,7 @@ function importJSON(file) {
     if (!total) return alert('No valid data found.');
     const mode = prompt(`Found ${total} items. Type "merge" or "replace".`, 'merge')?.trim().toLowerCase();
     if (mode !== 'merge' && mode !== 'replace') return alert('Cancelled.');
-    if (mode === 'replace') appStorage.keys().filter((k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX)).forEach((k) => appStorage.removeItem(k));
+    if (mode === 'replace') appStorage.keys().filter((k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX) || /^(tsk_|lrn_|note_|hlog_)/.test(k) || k === KEYS.TASK_LOCATIONS || k === KEYS.DELETED_TASK_IDS).forEach((k) => appStorage.removeItem(k));
     let ei = 0, wi = 0;
     Object.entries(ve).forEach(([ds, d]) => { if (mode === 'merge' && appStorage.getItem(`td_${ds}`)) return; appStorage.setItem(`td_${ds}`, JSON.stringify(d)); ei++; });
     Object.entries(vw).forEach(([w, d]) => { if (mode === 'merge' && appStorage.getItem(`tdw_${w}`)) return; appStorage.setItem(`tdw_${w}`, JSON.stringify(d)); wi++; });
@@ -2527,12 +2608,17 @@ export function markLearningDone(id, storageDate) {
   const data = structuredClone(getData(storageDate)), l = data?.learnings?.find((x) => x.id === id); if (!l) return;
   l.completed = true; l.completedAt = Date.now(); saveData(storageDate, data);
   renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [storageDate] });
+  scheduleCloudPush(200);
 }
 function deleteLearning(id, storageDate) {
   pushUndo('Delete learning');
   const data = structuredClone(getData(storageDate)); if (!data?.learnings) return;
-  data.learnings = data.learnings.filter((l) => l.id !== id); saveLearningDateRecord(storageDate, data);
+  data.learnings = data.learnings.filter((l) => l.id !== id);
+  appStorage.removeItem(`lrn_${id}`);
+  recordLocalDeletedKey(`lrn_${id}`, Date.now());
+  saveLearningDateRecord(storageDate, data);
   pruneEisenItemGlobal('learning', id, null); renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [storageDate] });
+  scheduleCloudPush(200);
 }
 function addLearningToDate(ds, l) {
   const data = structuredClone(getData(ds) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] });
@@ -2552,7 +2638,7 @@ function updateLearningVotes(id, sd, valOrDelta, { isDelta = false, skipRender =
   const parsed = parseInt(valOrDelta, 10);
   const next = isDelta ? Math.max(0, (l.votes || 0) + (parsed || 0)) : (isNaN(parsed) ? 0 : Math.max(0, parsed));
   l.votes = next; saveData(f.dateStr, d);
-  if (!skipRender) { renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [f.dateStr] }); }
+  if (!skipRender) { renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [f.dateStr] }); scheduleCloudPush(200); }
   return next;
 }
 function renderVoteGroupHtml(inputId, votes, { upAttr, downAttr, inputAttr = '' }) {
@@ -2803,7 +2889,7 @@ function openLearningFormModal(isEdit, id = null) {
       pushUndo('Edit learning');
       const src = editingLearningInfo.sourceDate;
       if (!updateLearningInDate(src, editingLearningInfo.id, { type, title: title || fbTitle, content: type === 'file' ? '' : content, filePath: type === 'file' ? content : '', notes, deck, duration, ...((curL && curD.toLowerCase() !== deck.toLowerCase()) ? { prevDeck: curD } : {}) })) return alert('Failed to update.');
-      closeLearningModal(); renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [src] });
+      closeLearningModal(); renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [src] }); scheduleCloudPush(200);
     } else {
       pushUndo('Add learning');
       let td = getTodayStr();
@@ -2811,7 +2897,7 @@ function openLearningFormModal(isEdit, id = null) {
       else if (state.selectionMode === 'weekly' && state.selectedWeekId) { const wk = computeWeeksForMonth(state.currentYear, state.currentMonth).find((x) => x.id === state.selectedWeekId); if (wk?.dates?.length) td = wk.dates[0]; }
       const newId = genUniqueId('l_');
       addLearningToDate(td, { id: newId, type, title: title || fbTitle, content: type === 'file' ? '' : content, filePath: type === 'file' ? content : '', notes, duration, votes: 0, createdAt: Date.now(), deck });
-      closeLearningModal(); expandSectionIfCollapsed('learningsSection'); renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [td] });
+      closeLearningModal(); expandSectionIfCollapsed('learningsSection'); renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [td] }); scheduleCloudPush(200);
       focusAddedLearning(newId, td, deck);
     }
   };
@@ -2879,7 +2965,7 @@ function handleQuickLearningSubmit() {
   const newId = genUniqueId('l_'); pushUndo('Quick add learning');
   addLearningToDate(td, { id: newId, type, title, content: link || '', filePath: '', duration: (duration && !isNaN(duration) && Number(duration) > 0) ? Number(duration) : null, votes: 0, createdAt: Date.now(), deck });
   input.value = ''; expandSectionIfCollapsed('learningsSection'); renderLearningsSection();
-  emit('data:mutated', { source: 'learnings', dates: [td] }); showSaved(); focusAddedLearning(newId, td, deck);
+  emit('data:mutated', { source: 'learnings', dates: [td] }); showSaved(); scheduleCloudPush(200); focusAddedLearning(newId, td, deck);
 }
 
 function initLearnings() {
@@ -2935,7 +3021,7 @@ function initLearnings() {
       const p = parseFloat(mins); l.duration = (isNaN(p) || p <= 0) ? null : p; saveData(f.dateStr, d);
       const badge = document.getElementById('ltTotalDuration');
       if (badge) { const cm = computeSelectedDur(Array.from(state.selectedLearningKeys)); badge.innerHTML = `&#9201; ${formatLearningDur(cm)}`; badge.title = `Total duration of all selected learnings combined: ${cm} min`; }
-      if (!skip) { renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [f.dateStr] }); }
+      if (!skip) { renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [f.dateStr] }); scheduleCloudPush(200); }
     };
     const setVotes = (id, sd, v) => updateLearningVotes(id, sd, v, { isDelta: false, skipRender: false });
     tb.addEventListener('click', (e) => {
@@ -3209,7 +3295,13 @@ function initDetailPanel() {
   on('detail:schedule-save', () => scheduleDetailSave());
   on('ui:section-expanded', ({ id }) => setUiSectionState(id, false));
   on('data:mutated', (p) => {
-    if (p?.source === 'storage' || p?.source === 'wtb' || p?.source === 'save-current' || p?.source === 'learnings' || p?.source === 'note-only') return;
+    if (p?.source === 'learnings') {
+      if (state.selectionMode === 'daily' && state.selectedDateStr && (!p?.dates || p.dates.includes(state.selectedDateStr))) {
+        syncCacheLearningsForDate(state.selectedDateStr, getData(state.selectedDateStr)?.learnings);
+      }
+      return;
+    }
+    if (p?.source === 'storage' || p?.source === 'wtb' || p?.source === 'save-current' || p?.source === 'note-only') return;
     if (state.selectionMode === 'daily' && state.selectedDateStr && (!p?.dates || p.dates.includes(state.selectedDateStr))) {
       updateDetailPanel(getData(state.selectedDateStr) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] }, state.selectedDateStr);
     }
