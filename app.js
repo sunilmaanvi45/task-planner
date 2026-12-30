@@ -6,7 +6,7 @@ export const KEYS = {
   DESTINATION_TIMES: 'td_destination_times', BACKUP_COUNTER: 'td_backup_counter', LEARNING_TYPE: 'td_learning_last_type',
   DECKS: 'td_decks', DECK_USAGE: 'td_deck_usage', EISEN_TEMPLATE: 'td_eisen_template', EISEN_PRESETS: 'td_eisen_presets',
   CONTACTS: 'tp_contacts', PEOPLE_META: 'tp_people_meta', TASK_LOCATIONS: 'tp_task_locations',
-  DELETED_TASK_IDS: 'tp_deleted_task_ids', NORMALIZED_FLAG: 'tp_entity_normalized_v1',
+  DELETED_TASK_IDS: 'tp_deleted_task_ids', DELETED_LEARNING_IDS: 'tp_deleted_learning_ids', NORMALIZED_FLAG: 'tp_entity_normalized_v1',
   AUTH_USERS: 'tp_auth_users_v2', AUTH_SESSION: 'tp_auth_active_user_v2',
   KEY_TIMESTAMPS: 'tp_key_timestamps', KEY_DELETED: 'tp_key_deleted', LAST_SNAPSHOT_DATE: 'tp_last_snapshot_date',
   CAL_EXPANDED: 'tp_calendar_expanded'
@@ -127,7 +127,8 @@ export const state = {
   currentLearningDeferMult: 1,
   textCalendarMode: false,
   pendingSyncMutations: false,
-  sessionStartMs: Date.now()
+  sessionStartMs: Date.now(),
+  undoRestoredLearnings: new Map()
 };
 
 export function on(topic, fn) {
@@ -500,7 +501,7 @@ export function isSyncableKey(k) {
   if (k === KEYS.KEY_TIMESTAMPS || k === KEYS.KEY_DELETED) return false;
   return k.startsWith('td_') || k.startsWith('tdw_') || k.startsWith('tp_contacts') || k.startsWith('tp_people_meta') ||
     k.startsWith('tp_eisen_presets') || k.startsWith('tp_habits_list') || k === KEYS.DELETED_TASK_IDS ||
-    k === KEYS.TASK_LOCATIONS || k === KEYS.NORMALIZED_FLAG || /^(tsk_|lrn_|ctc_|int_|hdef_|hlog_|note_)/.test(k);
+    k === KEYS.DELETED_LEARNING_IDS || k === KEYS.TASK_LOCATIONS || k === KEYS.NORMALIZED_FLAG || /^(tsk_|lrn_|ctc_|int_|hdef_|hlog_|note_)/.test(k);
 }
 
 const cache = new Map();
@@ -706,35 +707,45 @@ export function recordTaskLocation(taskId, dateStr, ts) {
   } catch {}
 }
 
-export function getDeletedTaskIds() {
+const delMapCache = {
+  task: { key: KEYS.DELETED_TASK_IDS, prefix: 'tsk_', raw: null, map: null },
+  learning: { key: KEYS.DELETED_LEARNING_IDS, prefix: 'lrn_', raw: null, map: null }
+};
+
+function getDeletedIdMap(kind) {
+  const c = delMapCache[kind];
   try {
-    const r = appStorage.getItem(KEYS.DELETED_TASK_IDS);
-    if (r === cachedDelRaw && cachedDelMap) return cachedDelMap;
-    cachedDelRaw = r; cachedDelMap = r ? JSON.parse(r) : {};
-    return cachedDelMap;
+    const r = appStorage.getItem(c.key);
+    if (r === c.raw && c.map) return c.map;
+    c.raw = r; c.map = r ? JSON.parse(r) : {};
+    return c.map;
   } catch { return {}; }
 }
 
-export function recordDeletedTaskId(id) {
+function mutateDeletedIdMap(kind, id, add) {
   if (!id) return;
-  const m = { ...getDeletedTaskIds(), [id]: Date.now() }, cutoff = Date.now() - 90 * 86400000;
-  for (const k in m) if (m[k] < cutoff) delete m[k];
+  const c = delMapCache[kind], cur = getDeletedIdMap(kind);
+  if (!add && !cur[id]) return;
+  const m = { ...cur }, now = Date.now(), cutoff = now - 90 * 86400000;
+  if (add) {
+    m[id] = now;
+    if (kind === 'learning') state.undoRestoredLearnings?.delete(id);
+    for (const k in m) if (m[k] < cutoff) delete m[k];
+  } else {
+    delete m[id];
+  }
   const str = JSON.stringify(m);
-  cachedDelRaw = str; cachedDelMap = m;
-  appStorage.setItem(KEYS.DELETED_TASK_IDS, str);
-  appStorage.removeItem(`tsk_${id}`);
-  recordLocalDeletedKey(`tsk_${id}`, Date.now());
+  c.raw = str; c.map = m;
+  appStorage.setItem(c.key, str);
+  if (add) { appStorage.removeItem(`${c.prefix}${id}`); recordLocalDeletedKey(`${c.prefix}${id}`, now); }
 }
 
-export function unrecordDeletedTaskId(id) {
-  if (!id) return;
-  const m = { ...getDeletedTaskIds() };
-  if (!m[id]) return;
-  delete m[id];
-  const str = JSON.stringify(m);
-  cachedDelRaw = str; cachedDelMap = m;
-  appStorage.setItem(KEYS.DELETED_TASK_IDS, str);
-}
+export const getDeletedTaskIds = () => getDeletedIdMap('task');
+export const recordDeletedTaskId = (id) => mutateDeletedIdMap('task', id, true);
+export const unrecordDeletedTaskId = (id) => mutateDeletedIdMap('task', id, false);
+export const getDeletedLearningIds = () => getDeletedIdMap('learning');
+export const recordDeletedLearningId = (id) => mutateDeletedIdMap('learning', id, true);
+export const unrecordDeletedLearningId = (id) => mutateDeletedIdMap('learning', id, false);
 
 export function isDayEmpty(d) {
   return !d || (!d.tasks?.length && !d.notes?.trim() && !d.dayTitle?.trim() && !d.holiday &&
@@ -777,7 +788,7 @@ export function getData(ds) {
   if (dayCacheRev !== dataRev) { dayCache.clear(); dayCacheRev = dataRev; }
   if (dayCache.has(ds)) return dayCache.get(ds);
   try {
-    const delMap = getDeletedTaskIds(), locMap = getTaskLocations();
+    const delMap = getDeletedTaskIds(), delLrnMap = getDeletedLearningIds(), locMap = getTaskLocations();
     const metaDel = getCachedMetaDel(), metaTs = getCachedMetaTs();
     const { byDate: lrnByDate, byId: lrnById } = getDateToLearningsIndex();
     const r = appStorage.getItem(KEYS.STORAGE_PREFIX + ds);
@@ -802,7 +813,7 @@ export function getData(ds) {
     const learnMap = new Map();
     if (composite && Array.isArray(composite.learnings)) {
       for (const l of composite.learnings) {
-        if (!l?.id) continue;
+        if (!l?.id || delLrnMap[l.id]) continue;
         const lTs = l.updatedAt || l.movedAt || l.createdAt || 0, lDel = metaDel[`lrn_${l.id}`] || 0;
         if (lDel > 0 && lDel >= lTs) continue;
         const rec = lrnById.get(l.id);
@@ -819,7 +830,7 @@ export function getData(ds) {
     if (lrnList?.length) {
       const tdKey = KEYS.STORAGE_PREFIX + ds, tdDel = metaDel[tdKey] || 0, tdTs = metaTs[tdKey] || 0;
       for (const l of lrnList) {
-        if (learnMap.has(l.id)) continue;
+        if (learnMap.has(l.id) || delLrnMap[l.id]) continue;
         const lTs = l.updatedAt || l.movedAt || l.createdAt || 0, lDel = metaDel[`lrn_${l.id}`] || 0;
         if (lDel > 0 && lDel >= lTs) continue;
         if (!composite) { if (!(tdDel > 0 && tdDel >= lTs)) learnMap.set(l.id, l); }
@@ -857,13 +868,19 @@ export function saveData(ds, data) {
     recordTaskLocation(t.id, ds, now);
     return t;
   });
-  const cleanLearnings = (Array.isArray(data.learnings) ? data.learnings : []).filter((l) => l && typeof l === 'object').map((raw) => {
+  const delLrnMap = getDeletedLearningIds();
+  const cleanLearnings = (Array.isArray(data.learnings) ? data.learnings : []).filter((l) => l && typeof l === 'object' && (!l.id || !delLrnMap[l.id])).map((raw) => {
     const l = raw.id ? raw : { ...raw, id: genUniqueId('l_') };
     if (!l.currentDate) l.currentDate = ds;
-    l.dateStr = ds; l.updatedAt = now;
-    clearLocalDeletedKey(`lrn_${l.id}`);
-    appStorage.setItem(`lrn_${l.id}`, JSON.stringify(l));
-    setLocalKeyTimestamp(`lrn_${l.id}`, now);
+    const lKey = `lrn_${l.id}`, prevRaw = appStorage.getItem(lKey);
+    l.dateStr = ds;
+    if (!l.updatedAt) l.updatedAt = now;
+    const nextJson = JSON.stringify(l);
+    if (nextJson !== prevRaw) {
+      clearLocalDeletedKey(lKey);
+      appStorage.setItem(lKey, nextJson);
+      setLocalKeyTimestamp(lKey, now);
+    }
     return l;
   });
   appStorage.setItem(`note_${ds}`, JSON.stringify({ dateStr: ds, notes: data.notes || '', dayTitle: data.dayTitle || '', holiday: !!data.holiday, updatedAt: now }));
@@ -1249,13 +1266,22 @@ export function deferTask(taskId, days) {
   emit('data:mutated', { dates: [state.selectedDateStr, targetDs], reason: 'defer-task' });
 }
 
-const isUndoKey = (k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX) || k.startsWith(KEYS.EISEN_PREFIX) || k.startsWith(KEYS.PJ_PREFIX) || k.startsWith('tsk_') || k.startsWith('lrn_') || k.startsWith('note_') || k === KEYS.TASK_LOCATIONS || k === KEYS.DELETED_TASK_IDS || k === KEYS.CONTACTS || k === KEYS.PEOPLE_META;
+const isUndoKey = (k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX) || k.startsWith(KEYS.EISEN_PREFIX) || k.startsWith(KEYS.PJ_PREFIX) || k.startsWith('tsk_') || k.startsWith('lrn_') || k.startsWith('note_') || k === KEYS.TASK_LOCATIONS || k === KEYS.DELETED_TASK_IDS || k === KEYS.DELETED_LEARNING_IDS || k === KEYS.CONTACTS || k === KEYS.PEOPLE_META;
 function captureAllState() { const s = {}; for (const k of appStorage.keys()) if (isUndoKey(k)) s[k] = appStorage.getItem(k); return s; }
 function restoreAllState(s) {
   appStorage.keys().filter(isUndoKey).forEach((k) => appStorage.removeItem(k));
   Object.entries(s).forEach(([k, v]) => { if (v !== null && v !== undefined) appStorage.setItem(k, v); });
   cachedTaskLocRaw = null; cachedTaskLocMap = null; dateToTasksIndex = null;
-  cachedDelRaw = null; cachedDelMap = null;
+  delMapCache.task.raw = delMapCache.task.map = delMapCache.learning.raw = delMapCache.learning.map = null;
+  try {
+    const restoredDelLrn = s[KEYS.DELETED_LEARNING_IDS] ? JSON.parse(s[KEYS.DELETED_LEARNING_IDS]) : {};
+    for (const k of Object.keys(s)) {
+      if (k.startsWith('lrn_')) {
+        const lid = k.slice(4);
+        if (!restoredDelLrn[lid]) state.undoRestoredLearnings.set(lid, Date.now());
+      }
+    }
+  } catch {}
   state.currentDataCache = null; state.selectedTaskIds.clear(); state.selectedLearningKeys.clear();
   state.selectedEisenIds.clear(); state.selectedEisenSourceIds.clear(); state.activeTaskId = null; state.isUpdatingFromCode = true;
   emit('undo:restored');
@@ -1504,9 +1530,14 @@ function importJSON(file) {
     if (!total) return alert('No valid data found.');
     const mode = prompt(`Found ${total} items. Type "merge" or "replace".`, 'merge')?.trim().toLowerCase();
     if (mode !== 'merge' && mode !== 'replace') return alert('Cancelled.');
-    if (mode === 'replace') appStorage.keys().filter((k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX) || /^(tsk_|lrn_|note_|hlog_)/.test(k) || k === KEYS.TASK_LOCATIONS || k === KEYS.DELETED_TASK_IDS).forEach((k) => appStorage.removeItem(k));
+    if (mode === 'replace') appStorage.keys().filter((k) => k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX) || /^(tsk_|lrn_|note_|hlog_)/.test(k) || k === KEYS.TASK_LOCATIONS || k === KEYS.DELETED_TASK_IDS || k === KEYS.DELETED_LEARNING_IDS).forEach((k) => appStorage.removeItem(k));
     let ei = 0, wi = 0;
-    Object.entries(ve).forEach(([ds, d]) => { if (mode === 'merge' && appStorage.getItem(`td_${ds}`)) return; appStorage.setItem(`td_${ds}`, JSON.stringify(d)); ei++; });
+    Object.entries(ve).forEach(([ds, d]) => {
+      if (mode === 'merge' && appStorage.getItem(`td_${ds}`)) return;
+      (d.tasks || []).forEach((t) => { if (t?.id) unrecordDeletedTaskId(t.id); });
+      (d.learnings || []).forEach((l) => { if (l?.id) unrecordDeletedLearningId(l.id); });
+      appStorage.setItem(`td_${ds}`, JSON.stringify(d)); ei++;
+    });
     Object.entries(vw).forEach(([w, d]) => { if (mode === 'merge' && appStorage.getItem(`tdw_${w}`)) return; appStorage.setItem(`tdw_${w}`, JSON.stringify(d)); wi++; });
     emit('undo:restored'); alert(`\u2713 Import complete.\nDaily: ${ei}\nWeekly: ${wi}`);
   };
@@ -2606,29 +2637,47 @@ async function deferLearning(id, days, sourceDate) {
 export function markLearningDone(id, storageDate) {
   pushUndo('Mark learning done');
   const data = structuredClone(getData(storageDate)), l = data?.learnings?.find((x) => x.id === id); if (!l) return;
-  l.completed = true; l.completedAt = Date.now(); saveData(storageDate, data);
+  const now = Date.now();
+  l.completed = true; l.completedAt = now; l.updatedAt = now; saveData(storageDate, data);
   renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [storageDate] });
   scheduleCloudPush(200);
 }
 function deleteLearning(id, storageDate) {
+  if (!id) return;
   pushUndo('Delete learning');
-  const data = structuredClone(getData(storageDate)); if (!data?.learnings) return;
-  data.learnings = data.learnings.filter((l) => l.id !== id);
-  appStorage.removeItem(`lrn_${id}`);
-  recordLocalDeletedKey(`lrn_${id}`, Date.now());
-  saveLearningDateRecord(storageDate, data);
-  pruneEisenItemGlobal('learning', id, null); renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [storageDate] });
-  scheduleCloudPush(200);
+  const touched = [];
+  const data = structuredClone(getData(storageDate));
+  const extraDates = [];
+  iterateDateKeys((ds) => {
+    if (ds === storageDate) return;
+    const od = getData(ds);
+    if (od?.learnings?.some((l) => l.id === id)) extraDates.push(ds);
+  });
+  recordDeletedLearningId(id);
+  for (const k of Array.from(state.selectedLearningKeys)) if (k.startsWith(`${id}|`)) state.selectedLearningKeys.delete(k);
+  if (data?.learnings) {
+    data.learnings = data.learnings.filter((l) => l.id !== id);
+    saveLearningDateRecord(storageDate, data);
+    touched.push(storageDate);
+  }
+  for (const ds of extraDates) {
+    const od = structuredClone(getData(ds));
+    if (od) { od.learnings = (od.learnings || []).filter((l) => l.id !== id); saveLearningDateRecord(ds, od); touched.push(ds); }
+  }
+  pruneEisenItemGlobal('learning', id, null); renderLearningsSection();
+  emit('data:mutated', { source: 'learnings', dates: touched.length ? touched : [storageDate] });
+  scheduleCloudPush(100);
 }
 function addLearningToDate(ds, l) {
+  if (l?.id) unrecordDeletedLearningId(l.id);
   const data = structuredClone(getData(ds) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] });
-  data.learnings = data.learnings || []; l.currentDate = ds; l.createdDate = ds; l.votes = l.votes || 0;
+  data.learnings = data.learnings || []; l.currentDate = ds; l.createdDate = ds; l.votes = l.votes || 0; l.updatedAt = Date.now();
   data.learnings.push(l); saveData(ds, data);
 }
 function updateLearningInDate(sd, id, upd) {
   const data = structuredClone(getData(sd)), i = data?.learnings?.findIndex((l) => l.id === id) ?? -1;
   if (i === -1) return false;
-  data.learnings[i] = { ...data.learnings[i], ...upd, id }; saveData(sd, data); return true;
+  data.learnings[i] = { ...data.learnings[i], ...upd, id, updatedAt: Date.now() }; saveData(sd, data); return true;
 }
 function updateLearningVotes(id, sd, valOrDelta, { isDelta = false, skipRender = false } = {}) {
   const f = (sd && getData(sd)?.learnings?.some((x) => x.id === id)) ? { dateStr: sd } : findLearningById(id);
@@ -2637,7 +2686,7 @@ function updateLearningVotes(id, sd, valOrDelta, { isDelta = false, skipRender =
   if (!l) return null;
   const parsed = parseInt(valOrDelta, 10);
   const next = isDelta ? Math.max(0, (l.votes || 0) + (parsed || 0)) : (isNaN(parsed) ? 0 : Math.max(0, parsed));
-  l.votes = next; saveData(f.dateStr, d);
+  l.votes = next; l.updatedAt = Date.now(); saveData(f.dateStr, d);
   if (!skipRender) { renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [f.dateStr] }); scheduleCloudPush(200); }
   return next;
 }
@@ -3018,7 +3067,7 @@ function initLearnings() {
     const updDur = (id, sd, mins, skip) => {
       const f = (sd ? { dateStr: sd, learning: getData(sd)?.learnings?.find((x) => x.id === id) } : null) || findLearningById(id); if (!f?.dateStr) return;
       const d = structuredClone(getData(f.dateStr)), l = d?.learnings?.find((x) => x.id === id); if (!l) return;
-      const p = parseFloat(mins); l.duration = (isNaN(p) || p <= 0) ? null : p; saveData(f.dateStr, d);
+      const p = parseFloat(mins); l.duration = (isNaN(p) || p <= 0) ? null : p; l.updatedAt = Date.now(); saveData(f.dateStr, d);
       const badge = document.getElementById('ltTotalDuration');
       if (badge) { const cm = computeSelectedDur(Array.from(state.selectedLearningKeys)); badge.innerHTML = `&#9201; ${formatLearningDur(cm)}`; badge.title = `Total duration of all selected learnings combined: ${cm} min`; }
       if (!skip) { renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [f.dateStr] }); scheduleCloudPush(200); }
@@ -3110,7 +3159,7 @@ function initLearnings() {
         let cnt = 0; pushUndo(`Change Deck (${resolved.length})`);
         byDate.forEach((ids, ds) => {
           const d = structuredClone(getData(ds)); if (!Array.isArray(d?.learnings)) return;
-          ids.forEach((id) => { const i = d.learnings.findIndex((l) => l.id === id); if (i !== -1) { const prev = d.learnings[i], curD = (prev.deck || '').trim(); d.learnings[i] = { ...prev, deck: san, ...(curD.toLowerCase() !== san.toLowerCase() ? { prevDeck: curD } : {}), id }; cnt++; } });
+          ids.forEach((id) => { const i = d.learnings.findIndex((l) => l.id === id); if (i !== -1) { const prev = d.learnings[i], curD = (prev.deck || '').trim(); d.learnings[i] = { ...prev, deck: san, ...(curD.toLowerCase() !== san.toLowerCase() ? { prevDeck: curD } : {}), id, updatedAt: Date.now() }; cnt++; } });
           saveData(ds, d);
         });
         closeDeckPickerMenu(); clearLearningSelections();

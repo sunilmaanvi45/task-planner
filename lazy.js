@@ -113,7 +113,7 @@ function mergeContacts(curLocalVal, remoteStrVal, localPayload, remotePayload, s
   return { str, applied: added > 0 || updated > 0 || curLocalVal !== str, newer: localShielded || merged.length !== remoteArr.length || curLocalVal !== str };
 }
 
-function mergeDayArrays(k, localDay, remoteDay, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap = {}, remoteDelMap = {}) {
+function mergeDayArrays(k, localDay, remoteDay, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap = {}, remoteDelMap = {}, delLrnMap = {}) {
   const curDs = k.startsWith('td_') ? k.slice(3) : k.slice(4);
   const movedElsewhere = (tid) => Boolean(tid && taskLocMap[tid]?.dateStr && taskLocMap[tid].dateStr !== curDs);
   const onOtherDate = (field, id, payload, curItemTs = 0) => {
@@ -132,15 +132,16 @@ function mergeDayArrays(k, localDay, remoteDay, localTs, remoteTs, localPayload,
   };
   const mergeList = (lArr, rArr, field, checkDel) => {
     const m = new Map();
-    const isDel = (x, fallbackTs, delMap) => {
+    const isDel = (x, delMap) => {
       if (!x?.id) return true;
       if (checkDel) return Boolean(delTaskMap[x.id] || movedElsewhere(x.id));
-      const xTs = Math.max(x.updatedAt || 0, x.movedAt || 0, x.createdAt || 0, fallbackTs || 0);
-      return Boolean((delMap[`lrn_${x.id}`] || 0) >= xTs && xTs > 0);
+      if (delLrnMap[x.id]) return true;
+      const xTs = Math.max(x.updatedAt || 0, x.movedAt || 0, x.createdAt || 0);
+      return Boolean(xTs > 0 && (delMap[`lrn_${x.id}`] || 0) >= xTs);
     };
     if (remoteTs > localTs + 500) {
-      rArr.filter((r) => !isDel(r, remoteTs, localDelMap)).forEach((r) => m.set(r.id, r));
-      lArr.filter((l) => !isDel(l, localTs, remoteDelMap)).forEach((l) => {
+      rArr.filter((r) => !isDel(r, localDelMap)).forEach((r) => m.set(r.id, r));
+      lArr.filter((l) => !isDel(l, remoteDelMap)).forEach((l) => {
         const lTs = Math.max(l.updatedAt || 0, l.movedAt || 0, l.createdAt || 0, localTs);
         if (m.has(l.id)) {
           const r = m.get(l.id), rTs = Math.max(r.updatedAt || 0, r.movedAt || 0, r.createdAt || 0, remoteTs);
@@ -150,8 +151,8 @@ function mergeDayArrays(k, localDay, remoteDay, localTs, remoteTs, localPayload,
         }
       });
     } else if (localTs > remoteTs + 500) {
-      lArr.filter((l) => !isDel(l, localTs, remoteDelMap)).forEach((l) => m.set(l.id, l));
-      rArr.filter((r) => !isDel(r, remoteTs, localDelMap)).forEach((r) => {
+      lArr.filter((l) => !isDel(l, remoteDelMap)).forEach((l) => m.set(l.id, l));
+      rArr.filter((r) => !isDel(r, localDelMap)).forEach((r) => {
         const rTs = Math.max(r.updatedAt || 0, r.movedAt || 0, r.createdAt || 0, remoteTs);
         if (m.has(r.id)) {
           const l = m.get(r.id), lTs = Math.max(l.updatedAt || 0, l.movedAt || 0, l.createdAt || 0, localTs);
@@ -161,11 +162,11 @@ function mergeDayArrays(k, localDay, remoteDay, localTs, remoteTs, localPayload,
         }
       });
     } else {
-      lArr.filter((l) => !isDel(l, localTs, remoteDelMap)).forEach((l) => {
+      lArr.filter((l) => !isDel(l, remoteDelMap)).forEach((l) => {
         const lTs = Math.max(l.updatedAt || 0, l.movedAt || 0, l.createdAt || 0, localTs);
         if (!onOtherDate(field, l.id, remotePayload, lTs)) m.set(l.id, l);
       });
-      rArr.filter((r) => !isDel(r, remoteTs, localDelMap)).forEach((r) => {
+      rArr.filter((r) => !isDel(r, localDelMap)).forEach((r) => {
         const rTs = Math.max(r.updatedAt || 0, r.movedAt || 0, r.createdAt || 0, remoteTs);
         if (m.has(r.id)) {
           const l = m.get(r.id), lTs = Math.max(l.updatedAt || 0, l.movedAt || 0, l.createdAt || 0, localTs);
@@ -189,7 +190,12 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
   const remoteDefTs = remoteUpdatedAt ? new Date(remoteUpdatedAt).getTime() : 0;
   const mergedItems = {}, mergedTimestamps = { ...localTsMap }, mergedDeleted = { ...localDelMap };
   let hasLocalNewerChanges = false, localAppliedRemoteChanges = false;
-  const delTaskMap = parseSafe(localPayload?.tp_deleted_task_ids || storage.getItem(KEYS.DELETED_TASK_IDS) || remotePayload?.tp_deleted_task_ids, {});
+  const delTaskMap = { ...parseSafe(remotePayload?.[KEYS.DELETED_TASK_IDS], {}), ...parseSafe(localPayload?.[KEYS.DELETED_TASK_IDS] ?? storage.getItem(KEYS.DELETED_TASK_IDS), {}) };
+  const localDelLrnMap = parseSafe(localPayload?.[KEYS.DELETED_LEARNING_IDS] ?? storage.getItem(KEYS.DELETED_LEARNING_IDS), {});
+  const delLrnMap = { ...parseSafe(remotePayload?.[KEYS.DELETED_LEARNING_IDS], {}), ...localDelLrnMap };
+  for (const lid in delLrnMap) {
+    if (!localDelLrnMap[lid] && state.undoRestoredLearnings?.has(lid) && (localTsMap[`lrn_${lid}`] || 0) > delLrnMap[lid]) delete delLrnMap[lid];
+  }
   const taskLocMap = parseSafe(localPayload?.tp_task_locations || storage.getItem(KEYS.TASK_LOCATIONS) || remotePayload?.tp_task_locations, {});
   const allKeys = new Set([...Object.keys(localPayload || {}).filter(isSyncableKey), ...Object.keys(remotePayload || {}).filter(isSyncableKey), ...Object.keys(localDelMap).filter(isSyncableKey), ...Object.keys(remoteDelMap).filter(isSyncableKey)]);
 
@@ -244,8 +250,16 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       }
     }
     if (k === KEYS.DELETED_TASK_IDS) {
-      const str = JSON.stringify({ ...parseSafe(remoteStrVal, {}), ...parseSafe(curLocalVal, {}) });
-      storage.setItem(k, str, { silent: true }); mergedItems[k] = str; mergedTimestamps[k] = Math.max(localTs, remoteTs, Date.now()); continue;
+      const str = JSON.stringify(delTaskMap);
+      if (str !== curLocalVal) storage.setItem(k, str, { silent: true });
+      if (str !== remoteStrVal) hasLocalNewerChanges = true;
+      mergedItems[k] = str; mergedTimestamps[k] = Math.max(localTs, remoteTs, Date.now()); continue;
+    }
+    if (k === KEYS.DELETED_LEARNING_IDS) {
+      const str = JSON.stringify(delLrnMap);
+      if (str !== curLocalVal) { storage.setItem(k, str, { silent: true }); localAppliedRemoteChanges = true; }
+      if (str !== remoteStrVal) hasLocalNewerChanges = true;
+      mergedItems[k] = str; mergedTimestamps[k] = Math.max(localTs, remoteTs, Date.now()); continue;
     }
     if (k === KEYS.TASK_LOCATIONS) {
       const ll = parseSafe(curLocalVal, {}), mergedLoc = { ...parseSafe(remoteStrVal, {}) };
@@ -253,23 +267,56 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       const str = JSON.stringify(mergedLoc); storage.setItem(k, str, { silent: true }); mergedItems[k] = str; mergedTimestamps[k] = Math.max(localTs, remoteTs, Date.now()); continue;
     }
     if (k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX)) {
-      const prune = (s) => { const obj = parseSafe(s); if (!Array.isArray(obj?.tasks) || !Object.keys(delTaskMap).length) return s; const kept = obj.tasks.filter((t) => t?.id && !delTaskMap[t.id]); return kept.length === obj.tasks.length ? s : JSON.stringify({ ...obj, tasks: kept }); };
+      const prune = (s) => {
+        const obj = parseSafe(s); if (!obj || typeof obj !== 'object') return s;
+        let mod = false; const next = { ...obj };
+        if (Array.isArray(obj.tasks) && Object.keys(delTaskMap).length) {
+          const kept = obj.tasks.filter((t) => t?.id && !delTaskMap[t.id]);
+          if (kept.length !== obj.tasks.length) { next.tasks = kept; mod = true; }
+        }
+        if (Array.isArray(obj.learnings) && Object.keys(delLrnMap).length) {
+          const keptL = obj.learnings.filter((l) => l?.id && !delLrnMap[l.id]);
+          if (keptL.length !== obj.learnings.length) { next.learnings = keptL; mod = true; }
+        }
+        return mod ? (isDayEmpty(next) ? null : JSON.stringify(next)) : s;
+      };
+      const prevRemote = remoteStrVal;
       remoteStrVal = prune(remoteStrVal); const nextL = prune(curLocalVal);
-      if (nextL !== curLocalVal && nextL) { curLocalVal = nextL; storage.setItem(k, nextL, { silent: true }); }
+      if (nextL !== curLocalVal) {
+        curLocalVal = nextL;
+        if (nextL) storage.setItem(k, nextL, { silent: true });
+        else { storage.removeItem(k, { silent: true }); if (!localDelMap[k]) localDelMap[k] = Date.now(); }
+        localAppliedRemoteChanges = true;
+      }
+      if (prevRemote !== null && remoteStrVal === null) hasLocalNewerChanges = true;
     }
-    if ((rawLocalTs > 0 && (Date.now() - rawLocalTs) < 4000 && curLocalVal != null) || (staleRemoteDel && curLocalVal != null)) {
-      delete mergedDeleted[k];
-      mergedItems[k] = curLocalVal; mergedTimestamps[k] = localTs || Date.now(); hasLocalNewerChanges = true; continue;
+    if (k.startsWith('tsk_') && delTaskMap[k.slice(4)]) {
+      if (curLocalVal !== null) { storage.removeItem(k, { silent: true }); localAppliedRemoteChanges = true; }
+      mergedDeleted[k] = Math.max(effDelTs, delTaskMap[k.slice(4)] || 0, Date.now()); delete mergedTimestamps[k];
+      if (remoteStrVal !== null) hasLocalNewerChanges = true;
+      continue;
     }
-    if (effDelTs > 0 && effDelTs >= effEditTs) {
+    if (k.startsWith('lrn_') && delLrnMap[k.slice(4)]) {
+      if (curLocalVal !== null) { storage.removeItem(k, { silent: true }); localAppliedRemoteChanges = true; }
+      mergedDeleted[k] = Math.max(effDelTs, delLrnMap[k.slice(4)] || 0, Date.now()); delete mergedTimestamps[k];
+      if (remoteStrVal !== null) hasLocalNewerChanges = true;
+      continue;
+    }
+    const isProtectedLocal = Boolean((rawLocalTs > 0 && (Date.now() - rawLocalTs) < 4000 && curLocalVal != null) || (staleRemoteDel && curLocalVal != null));
+    if (!isProtectedLocal && effDelTs > 0 && effDelTs >= effEditTs) {
       mergedDeleted[k] = effDelTs; delete mergedTimestamps[k];
       if (curLocalVal != null) { storage.removeItem(k, { silent: true }); localAppliedRemoteChanges = true; }
+      if (remoteStrVal != null) hasLocalNewerChanges = true;
       continue;
     }
     delete mergedDeleted[k];
+    if (curLocalVal == null && remoteStrVal == null) {
+      const dTs = Math.max(lDelTs, rDelTs, Date.now());
+      mergedDeleted[k] = dTs; delete mergedTimestamps[k];
+      continue;
+    }
     if (k.startsWith('tsk_')) {
       const tid = k.slice(4);
-      if (delTaskMap[tid]) { if (curLocalVal !== null) { storage.removeItem(k, { silent: true }); localAppliedRemoteChanges = true; } mergedDeleted[k] = Math.max(effDelTs, Date.now()); delete mergedTimestamps[k]; continue; }
       const lt = parseSafe(curLocalVal), rt = parseSafe(remoteStrVal), lT = Math.max(localTs, lt?.updatedAt || 0, lt?.movedAt || 0), rT = Math.max(remoteTs, rt?.updatedAt || 0, rt?.movedAt || 0);
       if (remoteStrVal !== null && (curLocalVal == null || rT > lT)) {
         if (remoteStrVal !== curLocalVal) { storage.setItem(k, remoteStrVal, { silent: true }); localAppliedRemoteChanges = true; if (rt?.dateStr) recordTaskLocation(tid, rt.dateStr, rT); }
@@ -277,12 +324,16 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       } else if (curLocalVal != null) { mergedItems[k] = curLocalVal; mergedTimestamps[k] = lT || Date.now(); if (curLocalVal !== remoteStrVal) hasLocalNewerChanges = true; }
       continue;
     }
-    if (k.startsWith('lrn_')) { const ll = parseSafe(curLocalVal), rl = parseSafe(remoteStrVal); applyRecency(k, curLocalVal, remoteStrVal, Math.max(localTs, ll?.updatedAt || 0), Math.max(remoteTs, rl?.updatedAt || 0)); continue; }
+    if (k.startsWith('lrn_')) {
+      const ll = parseSafe(curLocalVal), rl = parseSafe(remoteStrVal);
+      applyRecency(k, curLocalVal, remoteStrVal, Math.max(localTs, ll?.updatedAt || 0), Math.max(remoteTs, rl?.updatedAt || 0));
+      continue;
+    }
     if (/^(note_|hlog_|ctc_|int_|hdef_)/.test(k)) { applyRecency(k, curLocalVal, remoteStrVal, localTs, remoteTs); continue; }
     if ((/^td_\d{4}-\d{2}-\d{2}$/.test(k) || /^tdw_\d{4}-W\d{2}$/.test(k)) && curLocalVal !== null && remoteStrVal !== null) {
       const ld = parseSafe(curLocalVal), rd = parseSafe(remoteStrVal);
       if (ld && rd) {
-        const mergedStr = JSON.stringify(mergeDayArrays(k, ld, rd, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap, remoteDelMap));
+        const mergedStr = JSON.stringify(mergeDayArrays(k, ld, rd, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap, remoteDelMap, delLrnMap));
         if (mergedStr !== curLocalVal) { storage.setItem(k, mergedStr, { silent: true }); localAppliedRemoteChanges = true; }
         if (mergedStr !== remoteStrVal) hasLocalNewerChanges = true;
         mergedItems[k] = mergedStr; mergedTimestamps[k] = Math.max(localTs, remoteTs, Date.now()); continue;
@@ -290,12 +341,16 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
     }
     applyRecency(k, curLocalVal, remoteStrVal, localTs, remoteTs);
   }
+  if (Object.keys(delLrnMap).length && mergedItems[KEYS.DELETED_LEARNING_IDS] === undefined) {
+    mergedItems[KEYS.DELETED_LEARNING_IDS] = JSON.stringify(delLrnMap);
+    mergedTimestamps[KEYS.DELETED_LEARNING_IDS] = Date.now();
+  }
   if (deduplicateTasksAndLearnings(mergedItems, mergedTimestamps, taskLocMap, delTaskMap, storage)) localAppliedRemoteChanges = true;
   for (const ek in mergedItems) {
     if (!ek.startsWith('lrn_')) continue;
     const lid = ek.slice(4), lObj = parseSafe(mergedItems[ek]);
     const lTs = Math.max(lObj?.updatedAt || 0, lObj?.movedAt || 0, mergedTimestamps[ek] || 0);
-    if (!lObj?.id || (mergedDeleted[ek] || 0) >= lTs) continue;
+    if (!lObj?.id || delLrnMap[lid] || (mergedDeleted[ek] || 0) >= lTs) continue;
     const ds = lObj.dateStr || lObj.currentDate;
     if (!ds || !/^\d{4}-\d{2}-\d{2}$/.test(ds)) continue;
     const mk = `td_${ds}`;
@@ -329,7 +384,7 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       if (dirty) dObj.tasks = filtered;
     }
     const filteredLearnings = (Array.isArray(dObj.learnings) ? dObj.learnings : []).filter((l) => {
-      if (!l?.id) { dirty = true; return false; }
+      if (!l?.id || delLrnMap[l.id]) { dirty = true; return false; }
       const lTs = Math.max(l.updatedAt || 0, l.movedAt || 0, mergedTimestamps[`lrn_${l.id}`] || 0);
       if ((mergedDeleted[`lrn_${l.id}`] || 0) >= lTs && lTs > 0) { dirty = true; return false; }
       const disc = parseSafe(mergedItems[`lrn_${l.id}`]);
@@ -340,15 +395,20 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       if (!ek.startsWith('lrn_')) continue;
       const lid = ek.slice(4), lObj = parseSafe(mergedItems[ek]);
       const lTs = Math.max(lObj?.updatedAt || 0, lObj?.movedAt || 0, mergedTimestamps[ek] || 0);
-      if (!lObj?.id || (mergedDeleted[ek] || 0) >= lTs) continue;
+      if (!lObj?.id || delLrnMap[lid] || (mergedDeleted[ek] || 0) >= lTs) continue;
       if ((lObj.dateStr || lObj.currentDate) === ds && !filteredLearnings.some((x) => x.id === lid)) {
         filteredLearnings.push(lObj); dirty = true;
       }
     }
     if (dirty) {
       dObj.learnings = filteredLearnings;
-      const upd = JSON.stringify(dObj);
-      mergedItems[mk] = upd; storage.setItem(mk, upd, { silent: true }); localAppliedRemoteChanges = true;
+      if (isDayEmpty(dObj)) {
+        delete mergedItems[mk]; mergedDeleted[mk] = Date.now(); delete mergedTimestamps[mk];
+        storage.removeItem(mk, { silent: true }); localAppliedRemoteChanges = true;
+      } else {
+        const upd = JSON.stringify(dObj);
+        mergedItems[mk] = upd; storage.setItem(mk, upd, { silent: true }); localAppliedRemoteChanges = true;
+      }
     }
   }
   mergedItems._meta_timestamps = mergedTimestamps; mergedItems._meta_deleted = mergedDeleted;
@@ -374,7 +434,7 @@ function applyIncomingPayload(remotePayload, remoteUpdatedAt, force = false) {
     if (localAppliedRemoteChanges) emit('sync:applied', { skipActiveEditor: isUserEditing() });
     setSyncStatus('connected', 'Live Sync Active', localAppliedRemoteChanges ? 'Applied remote updates' : 'Synced with cloud');
     const lt = document.getElementById('syncLastTime'); if (lt) lt.textContent = new Date().toLocaleTimeString();
-    if (hasLocalNewerChanges && hasPendingLocalEdits) scheduleCloudPush(300);
+    if (hasLocalNewerChanges) { hasPendingLocalEdits = true; scheduleCloudPush(300); }
   } finally { setTimeout(() => { isApplyingRemoteUpdate = false; }, 200); }
 }
 async function pushToCloud() {
@@ -449,17 +509,24 @@ async function initCloudSync() {
     else if (localCount && hasPendingLocalEdits) await pushToCloud();
     else setSyncStatus('connected', 'Live Sync Active', 'Connected & ready to sync');
     subscribeRealtime();
+    const flushHide = () => {
+      flushDebounced(); clearTimeout(cloudPushTimer);
+      if (hasPendingLocalEdits) pushToCloud();
+    };
     const flushExit = () => {
       flushDebounced(); clearTimeout(cloudPushTimer);
       if (!hasPendingLocalEdits || !globalThis.fetch) return;
       const payload = { ...collectSyncPayload(), _senderId: CLIENT_SESSION_ID };
-      fetch(`${SUPABASE_CONFIG.url}/rest/v1/app_sync?on_conflict=id`, {
-        method: 'POST', headers: { apikey: SUPABASE_CONFIG.anonKey, Authorization: `Bearer ${SUPABASE_CONFIG.anonKey}`, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates' },
-        body: JSON.stringify({ id: 'primary', data: payload, updated_at: new Date().toISOString() }), keepalive: true
-      }).then(() => { hasPendingLocalEdits = false; }).catch(() => {});
+      const body = JSON.stringify({ id: 'primary', data: payload, updated_at: new Date().toISOString() });
+      if (body.length < 60000) {
+        fetch(`${SUPABASE_CONFIG.url}/rest/v1/app_sync?on_conflict=id`, {
+          method: 'POST', headers: { apikey: SUPABASE_CONFIG.anonKey, Authorization: `Bearer ${SUPABASE_CONFIG.anonKey}`, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates' },
+          body, keepalive: true
+        }).then(() => { hasPendingLocalEdits = false; }).catch(() => {});
+      }
     };
     const onResume = () => { isTabResuming = true; clearTimeout(cloudPushTimer); if (!realtimeChannel || realtimeChannel.state !== 'joined') subscribeRealtime(); pollCheckRemote(false).finally(() => setTimeout(() => { isTabResuming = false; if (hasPendingLocalEdits) scheduleCloudPush(200); }, 400)); };
-    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' ? onResume() : flushExit());
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' ? onResume() : flushHide());
     window.addEventListener('pageshow', onResume); window.addEventListener('pagehide', flushExit); window.addEventListener('beforeunload', flushExit);
     window.addEventListener('focus', () => pollCheckRemote(false)); window.addEventListener('online', () => { subscribeRealtime(); pollCheckRemote(false); });
     setInterval(() => { if (document.visibilityState === 'visible') pollCheckRemote(false); }, 25000);
@@ -528,9 +595,18 @@ async function renderSnapshotsList() {
       el('button', { type: 'button', className: 'btn-primary', onClick: createManualSnapshot }, 'Take Snapshot Now')));
   }
   const today = getTodayStr();
-  const clearTombstones = (ids = null) => {
-    if (!ids) { try { localStorage.removeItem(KEYS.KEY_DELETED); } catch {} return appStorage.removeItem(KEYS.DELETED_TASK_IDS, { silent: true }); }
-    try { const m = JSON.parse(appStorage.getItem(KEYS.DELETED_TASK_IDS) || '{}'); ids.forEach((i) => delete m[i]); appStorage.setItem(KEYS.DELETED_TASK_IDS, JSON.stringify(m)); } catch {}
+  const clearTombstones = (taskIds = null, learningIds = null) => {
+    if (!taskIds && !learningIds) {
+      try { localStorage.removeItem(KEYS.KEY_DELETED); } catch {}
+      appStorage.removeItem(KEYS.DELETED_LEARNING_IDS, { silent: true });
+      return appStorage.removeItem(KEYS.DELETED_TASK_IDS, { silent: true });
+    }
+    const rmIds = (key, ids) => {
+      if (!ids?.length) return;
+      try { const m = JSON.parse(appStorage.getItem(key) || '{}'); ids.forEach((i) => delete m[i]); appStorage.setItem(key, JSON.stringify(m)); } catch {}
+    };
+    rmIds(KEYS.DELETED_TASK_IDS, taskIds);
+    rmIds(KEYS.DELETED_LEARNING_IDS, learningIds);
   };
   list.forEach((s) => {
     const d = new Date(s.timestamp || s.createdAt), kind = s.id?.startsWith('snap_prerestore_') ? '(Safety Backup)' : (s.isAuto ? '(Daily Auto)' : '(Manual)');
@@ -554,7 +630,7 @@ async function renderSnapshotsList() {
             if (!ds || !/^\d{4}-\d{2}-\d{2}$/.test(ds) || !rec.payload[`td_${ds}`] || !confirm(`Restore only ${ds} from snapshot? Other dates remain untouched.`)) return;
             try { await saveSnapshotRecord(makeSnapshotRecord('snap_prerestore', false)); } catch {}
             const now = Date.now(); [`td_${ds}`, `td_eisen_${ds}`, `td_pert_${ds}`, `note_${ds}`, `hlog_${ds}`].forEach((k) => { if (rec.payload[k] !== undefined) { appStorage.setItem(k, rec.payload[k]); setLocalKeyTimestamp(k, now); } });
-            try { clearTombstones((JSON.parse(rec.payload[`td_${ds}`])?.tasks || []).map((t) => t?.id).filter(Boolean)); } catch {}
+            try { const d = JSON.parse(rec.payload[`td_${ds}`]); clearTombstones((d?.tasks || []).map((t) => t?.id).filter(Boolean), (d?.learnings || []).map((l) => l?.id).filter(Boolean)); } catch {}
             emit('sync:schedule', 50); emit('undo:restored'); closeTimeMachineModal(); emit('ui:toast', `Time Machine: Restored ${ds} from snapshot!`);
           } }, '\ud83d\udcc5 Restore Day...'),
           el('button', { type: 'button', className: 'btn-primary btn-tm-restore-all', onClick: async () => {
