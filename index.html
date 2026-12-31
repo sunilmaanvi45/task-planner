@@ -143,7 +143,15 @@
               <button type="button" class="learnings-search-clear" id="learningsSearchClear" title="Clear search" style="display:none;">&#10005;</button>
             </div>
             <input type="text" class="quick-learning-input" id="quickLearningInput" placeholder="Quick add: title;duration;link" title="Quick add: title;duration;link (e.g. Docker Basics;25;https://docker.com)" autocomplete="off">
-            <select class="learnings-deck-filter" id="deckFilterSelect" title="Filter by deck"></select>
+            <select class="learnings-deck-filter" id="deckFilterSelect" title="Filter by deck" aria-label="Filter learnings by deck"></select>
+            <select class="learnings-deck-filter" id="learningSortSelect" title="Sort learnings" aria-label="Sort learnings">
+              <option value="smart">Smart Sort</option>
+              <option value="most-deferred">Most Deferred</option>
+              <option value="unread">Unread First</option>
+              <option value="viewed">Viewed First</option>
+            </select>
+            <button type="button" class="btn-batch-micro" id="btnBatchMicro" aria-pressed="false" title="Group micro-learnings (2 min or less) by deck">&#9889; Batch &lt;2m</button>
+            <button type="button" class="btn-cold-archive" id="btnColdLearnings" aria-pressed="false" title="Browse Cold / Someday archive (0 votes, deferred 3+ times)">&#129482; Cold <span id="coldLearningsCount">(0)</span></button>
             <button class="btn-oldest-due" id="btnOldestDue">⏳ Oldest Due</button>
             <button class="btn-add-learning" id="btnAddLearning">+ Add</button>
           </div>
@@ -354,7 +362,7 @@
     <iframe class="ic-frame" id="innerCirclesFrame" title="Inner Circles"></iframe>
   </section>
 
-  <div class="learning-modal-overlay" id="learningModalOverlay">
+  <div class="learning-modal-overlay" id="learningModalOverlay" role="dialog" aria-modal="true" aria-labelledby="learningModalTitle">
     <div class="learning-modal" id="learningModal">
       <div class="learning-modal-header">
         <span class="learning-modal-title" id="learningModalTitle">🧠 Learning</span>

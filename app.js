@@ -4,6 +4,7 @@ export const KEYS = {
   THEME: 'td_theme', FILE_PREFIX: 'td_file_prefix', STATS_COLLAPSED: 'td_stats_collapsed', PERT_COLLAPSED: 'td_pert_collapsed',
   UI_SECTIONS: 'td_ui_section_states', HABITS_LEGACY: 'td_habits', HABITS_LIST: 'tp_habits_list',
   DESTINATION_TIMES: 'td_destination_times', BACKUP_COUNTER: 'td_backup_counter', LEARNING_TYPE: 'td_learning_last_type',
+  LEARNING_BATCH_MICRO: 'td_learning_batch_micro',
   DECKS: 'td_decks', DECK_USAGE: 'td_deck_usage', EISEN_TEMPLATE: 'td_eisen_template', EISEN_PRESETS: 'td_eisen_presets',
   CONTACTS: 'tp_contacts', PEOPLE_META: 'tp_people_meta', TASK_LOCATIONS: 'tp_task_locations',
   DELETED_TASK_IDS: 'tp_deleted_task_ids', DELETED_LEARNING_IDS: 'tp_deleted_learning_ids', NORMALIZED_FLAG: 'tp_entity_normalized_v1',
@@ -1095,7 +1096,7 @@ function writeDayRecordPreserveEntities(ds, data, changedLearningIds = []) {
   syncCacheLearningsForDate(ds, data.learnings);
 }
 
-export async function moveLearningsBatch(rawItems, resolveToDate, { undoLabel = 'Move learnings', silent = false } = {}) {
+export async function moveLearningsBatch(rawItems, resolveToDate, { undoLabel = 'Move learnings', silent = false, isDefer = false, patchFields = null } = {}) {
   if (!Array.isArray(rawItems) || !rawItems.length) return 0;
   flushDebounced();
   if (!silent) pushUndo(undoLabel);
@@ -1104,6 +1105,7 @@ export async function moveLearningsBatch(rawItems, resolveToDate, { undoLabel = 
   const idxMap = needsIndex ? new Map(getLearningIndex().map((x) => [x.id, x])) : null;
   const remByDate = new Map(), addByDate = new Map(), targetById = new Map(), touched = new Set(), movedIds = [];
   const now = Date.now();
+  let movedToCold = 0;
 
   for (const req of rawItems) {
     if (!req?.id) continue;
@@ -1118,7 +1120,17 @@ export async function moveLearningsBatch(rawItems, resolveToDate, { undoLabel = 
     if (!remByDate.has(src)) remByDate.set(src, new Set());
     remByDate.get(src).add(req.id);
     if (!addByDate.has(toDate)) addByDate.set(toDate, []);
-    addByDate.get(toDate).push({ ...lObj, currentDate: toDate, dateStr: toDate, updatedAt: now, movedAt: now });
+    const baseCur = lObj.currentDate || src;
+    let extra = {};
+    if (isDefer && toDate > baseCur) {
+      const nextDef = (lObj.deferCount || 0) + 1;
+      const becomesCold = (lObj.votes || 0) === 0 && nextDef >= 3;
+      if (becomesCold) movedToCold++;
+      extra = { deferCount: nextDef, ...(becomesCold ? { cold: true, coldAt: now } : {}) };
+    }
+    const nextItem = { ...lObj, ...(patchFields || {}), ...extra, currentDate: toDate, dateStr: toDate, updatedAt: now, movedAt: now };
+    if (patchFields && patchFields.cold === false) delete nextItem.coldAt;
+    addByDate.get(toDate).push(nextItem);
     targetById.set(req.id, toDate);
     touched.add(src); touched.add(toDate);
     movedIds.push({ id: req.id, from: src, to: toDate });
@@ -1146,11 +1158,13 @@ export async function moveLearningsBatch(rawItems, resolveToDate, { undoLabel = 
   if (!silent) {
     state.currentDataCache = null;
     clearLearningSelections();
-    closeLearningModal();
+    if (!quickBatchModalKey) closeLearningModal();
     emit('learning:moved', { dates: Array.from(touched), count: movedIds.length });
     emit('data:mutated', { source: 'learnings', dates: Array.from(touched), reason: 'move-learning-batch' });
     renderLearningsSection();
+    if (quickBatchModalKey) renderQuickBatchModalBody();
     showSaved();
+    if (movedToCold > 0) showToast(`\ud83e\uddca Moved ${movedToCold} skipped learning${movedToCold === 1 ? '' : 's'} to Cold / Someday`);
     scheduleCloudPush(100);
   }
   return movedIds.length;
@@ -2541,6 +2555,12 @@ function initHabits() {
 // ============================================================================
 let learningsSearchQuery = '', editingLearningInfo = null, viewingNotesContext = null, activeDeckSwitchTarget = null;
 let learningFocusSeq = 0, activeAddedHighlightId = null, learningHighlightTimer = null;
+let learningSortMode = 'smart', showColdLearnings = false;
+let isBatchMicroMode = appStorage.getItem(KEYS.LEARNING_BATCH_MICRO) === '1';
+let quickBatchModalKey = null;
+const virtualBatches = new Map();
+const quickBatchQueueState = { batchKey: null, deckLabel: '', origIds: [], completedCount: 0, expandedRowIds: new Set() };
+const copyFeedbackTimers = new WeakMap();
 
 export const getTypeIcon = (t) => t === 'text' ? '\ud83d\udcdd' : t === 'youtube' ? '\u25b6\ufe0f' : t === 'link' ? '\ud83d\udd17' : t === 'file' ? '\ud83d\udcc1' : '\ud83d\udccc';
 const getPreviewContent = (l) => l.type === 'file' ? (l.filePath || l.notes || '') : (l.content || l.url || l.notes || '');
@@ -2583,6 +2603,7 @@ function getAllDecks() {
 
 export function srsStatus(l) {
   if (l.completed) return { status: 'completed', label: 'Done' };
+  if (l.cold) return { status: 'cold', label: 'Cold' };
   const cur = l.currentDate, today = getTodayStr();
   if (!cur) return { status: 'new', label: 'New' };
   if (cur <= today) return { status: 'due', label: 'Due' };
@@ -2599,13 +2620,42 @@ export const srsSort = (arr) => arr.slice().sort((a, b) => {
   return (dA !== dB) ? dA - dB : (a.currentDate || '9999').localeCompare(b.currentDate || '9999');
 });
 
-export const getLearningsDueForDate = (t) => srsSort(getLearningIndex().filter((l) => (l.currentDate || l._sourceDate) === t));
-export const getLearningsDueForWeek = (wd) => { const s = new Set(wd || []); return srsSort(getLearningIndex().filter((l) => s.has(l.currentDate || l._sourceDate))); };
+function sortLearningsByMode(arr, mode = learningSortMode) {
+  if (mode === 'most-deferred') {
+    return arr.slice().sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? 1 : -1;
+      const df = (b.deferCount || 0) - (a.deferCount || 0); if (df) return df;
+      const vc = (a.viewCount || 0) - (b.viewCount || 0); if (vc) return vc;
+      return (a.currentDate || '9999').localeCompare(b.currentDate || '9999');
+    });
+  }
+  if (mode === 'unread') {
+    return arr.slice().sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? 1 : -1;
+      const ua = (a.viewCount || 0) > 0 ? 1 : 0, ub = (b.viewCount || 0) > 0 ? 1 : 0; if (ua !== ub) return ua - ub;
+      const df = (b.deferCount || 0) - (a.deferCount || 0); if (df) return df;
+      return (b.votes || 0) - (a.votes || 0);
+    });
+  }
+  if (mode === 'viewed') {
+    return arr.slice().sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? 1 : -1;
+      const va = (a.viewCount || 0) > 0 ? 1 : 0, vb = (b.viewCount || 0) > 0 ? 1 : 0; if (va !== vb) return vb - va;
+      const vc = (b.viewCount || 0) - (a.viewCount || 0); if (vc) return vc;
+      return (b.votes || 0) - (a.votes || 0);
+    });
+  }
+  return srsSort(arr);
+}
+
+export const getLearningsDueForDate = (t) => sortLearningsByMode(getLearningIndex().filter((l) => !l.cold && (l.currentDate || l._sourceDate) === t));
+export const getLearningsDueForWeek = (wd) => { const s = new Set(wd || []); return sortLearningsByMode(getLearningIndex().filter((l) => !l.cold && s.has(l.currentDate || l._sourceDate))); };
+export const getColdLearnings = () => sortLearningsByMode(getLearningIndex().filter((l) => !l.completed && l.cold));
 
 function computeLearningDueMap(y, m) {
   const map = {}, dim = getDaysInMonth(y, m), mPre = `${y}-${String(m).padStart(2, '0')}-`;
   for (let d = 1; d <= dim; d++) map[formatDateStr(y, m, d)] = 0;
-  getLearningIndex().forEach((l) => { const target = l.currentDate || l._sourceDate; if (target?.startsWith(mPre) && !l.completed && map[target] !== undefined) map[target]++; });
+  getLearningIndex().forEach((l) => { const target = l.currentDate || l._sourceDate; if (target?.startsWith(mPre) && !l.completed && !l.cold && map[target] !== undefined) map[target]++; });
   return map;
 }
 
@@ -2631,15 +2681,105 @@ async function deferLearning(id, days, sourceDate) {
     let nd = addDaysToDateStr(base, days); if (days > 0 && nd <= base) nd = addDaysToDateStr(base, 1);
     return nd;
   };
-  await moveLearningsBatch([{ id, sourceDate }], computeTarget, { undoLabel: 'Defer learning' });
+  await moveLearningsBatch([{ id, sourceDate }], computeTarget, { undoLabel: 'Defer learning', isDefer: true });
+}
+
+function safeExternalUrl(raw) {
+  let u = String(raw || '').trim(); if (!u) return '';
+  if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(u) && !u.startsWith('/')) {
+    if (/^(www\.|youtube\.com|youtu\.be)/i.test(u) || /^[^\s/]+\.[a-z]{2,}/i.test(u)) u = `https://${u}`;
+  }
+  return /^(https?:|\/)/i.test(u) ? u : '';
+}
+
+function flashCopyButtonStatus(btnEl) {
+  if (!btnEl) return;
+  clearTimeout(copyFeedbackTimers.get(btnEl));
+  btnEl.removeAttribute('data-copied');
+  void btnEl.offsetWidth;
+  btnEl.setAttribute('data-copied', '');
+  const tip = btnEl.nextElementSibling?.classList?.contains('learning-copy-status') ? btnEl.nextElementSibling : null;
+  if (tip) { tip.textContent = '\u2713 Copied'; tip.classList.add('show'); }
+  copyFeedbackTimers.set(btnEl, setTimeout(() => {
+    btnEl.removeAttribute('data-copied');
+    if (tip) { tip.classList.remove('show'); tip.textContent = ''; }
+  }, 1800));
+}
+
+export function recordLearningView(id, sd, { rerender = true } = {}) {
+  const f = (sd && getData(sd)?.learnings?.some((x) => x.id === id)) ? { dateStr: sd } : findLearningById(id);
+  if (!f?.dateStr) return null;
+  const d = structuredClone(getData(f.dateStr)), l = d?.learnings?.find((x) => x.id === id);
+  if (!l) return null;
+  const now = Date.now();
+  l.viewCount = (l.viewCount || 0) + 1; l.lastViewedAt = now; l.updatedAt = now;
+  saveData(f.dateStr, d);
+  const lmMeta = document.getElementById('lmEngageMeta');
+  if (lmMeta && lmMeta.dataset.id === id) lmMeta.innerHTML = buildEngageMetaHtml(l);
+  if (rerender) { renderLearningsSection(); if (quickBatchModalKey) renderQuickBatchModalBody(); }
+  emit('data:mutated', { source: 'learnings', dates: [f.dateStr] });
+  scheduleCloudPush(200);
+  return l.viewCount;
+}
+
+export async function restoreColdLearning(id, sourceDate) {
+  const f = (sourceDate && getData(sourceDate)?.learnings?.some((x) => x.id === id)) ? { dateStr: sourceDate } : findLearningById(id);
+  if (!f?.dateStr) return false;
+  const target = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : getTodayStr();
+  if (target === f.dateStr) {
+    pushUndo('Restore learning');
+    const d = structuredClone(getData(target)), l = d?.learnings?.find((x) => x.id === id); if (!l) return false;
+    l.cold = false; delete l.coldAt; l.deferCount = 0; l.currentDate = target; l.updatedAt = Date.now();
+    saveData(target, d);
+    emit('data:mutated', { source: 'learnings', dates: [target] });
+    scheduleCloudPush(200);
+  } else {
+    await moveLearningsBatch([{ id, sourceDate: f.dateStr }], target, { undoLabel: 'Restore learning', isDefer: false, patchFields: { cold: false, deferCount: 0 } });
+  }
+  if (showColdLearnings && getColdLearnings().length === 0) showColdLearnings = false;
+  renderLearningsSection();
+  showToast(`\u21a9 Restored to ${target}`);
+  return true;
+}
+
+function engageLearningAction(act, id, sd, { btnEl = null } = {}) {
+  if (act === 'restore-cold') return restoreColdLearning(id, sd);
+  const f = (sd && getData(sd)?.learnings?.some((x) => x.id === id)) ? { dateStr: sd, learning: getData(sd).learnings.find((x) => x.id === id) } : findLearningById(id);
+  if (!f?.learning) return;
+  const l = f.learning, origin = f.dateStr;
+  if (act === 'open' || act === 'modal-open') {
+    const url = safeExternalUrl(l.content || l.url || '');
+    if (url) globalThis.open?.(url, '_blank', 'noopener,noreferrer');
+    else showToast('No valid link URL');
+    recordLearningView(id, origin, { rerender: true });
+    return;
+  }
+  if (act === 'copy' || act === 'modal-copy') {
+    const raw = l.type === 'file' ? (l.filePath || l.content || '') : (l.content || l.url || '');
+    if (!raw) return showToast('Nothing to copy');
+    copyToClipboard(raw, l.type === 'file' ? '\ud83d\udccb Path copied!' : '\ud83d\udccb Link copied!');
+    recordLearningView(id, origin, { rerender: true });
+    const targetBtn = btnEl?.isConnected ? btnEl : (Array.from(document.querySelectorAll('#learningsActiveGrid [data-learn-act="copy"],#learningsGrid [data-learn-act="copy"]')).find((b) => b.dataset?.id === id) || null);
+    flashCopyButtonStatus(targetBtn);
+    return;
+  }
+  if (act === 'read') return openLearningModal(id, origin, { revealText: true });
+  if (act === 'modal-read') {
+    const hiddenEl = document.getElementById('learningModalHiddenContent'), revealBtn = btnEl || document.getElementById('btnRevealLearningText');
+    if (hiddenEl) hiddenEl.removeAttribute('hidden');
+    if (revealBtn) { revealBtn.setAttribute('aria-expanded', 'true'); revealBtn.setAttribute('aria-disabled', 'true'); revealBtn.hidden = true; }
+    recordLearningView(id, origin, { rerender: true });
+  }
 }
 
 export function markLearningDone(id, storageDate) {
   pushUndo('Mark learning done');
   const data = structuredClone(getData(storageDate)), l = data?.learnings?.find((x) => x.id === id); if (!l) return;
   const now = Date.now();
-  l.completed = true; l.completedAt = now; l.updatedAt = now; saveData(storageDate, data);
-  renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [storageDate] });
+  l.completed = true; l.completedAt = now; l.cold = false; delete l.coldAt; l.updatedAt = now; saveData(storageDate, data);
+  renderLearningsSection();
+  if (quickBatchModalKey) { quickBatchQueueState.completedCount++; renderQuickBatchModalBody(); }
+  emit('data:mutated', { source: 'learnings', dates: [storageDate] });
   scheduleCloudPush(200);
 }
 function deleteLearning(id, storageDate) {
@@ -2686,7 +2826,8 @@ function updateLearningVotes(id, sd, valOrDelta, { isDelta = false, skipRender =
   if (!l) return null;
   const parsed = parseInt(valOrDelta, 10);
   const next = isDelta ? Math.max(0, (l.votes || 0) + (parsed || 0)) : (isNaN(parsed) ? 0 : Math.max(0, parsed));
-  l.votes = next; l.updatedAt = Date.now(); saveData(f.dateStr, d);
+  l.votes = next; if (next > 0) { l.deferCount = 0; l.cold = false; delete l.coldAt; }
+  l.updatedAt = Date.now(); saveData(f.dateStr, d);
   if (!skipRender) { renderLearningsSection(); emit('data:mutated', { source: 'learnings', dates: [f.dateStr] }); scheduleCloudPush(200); }
   return next;
 }
@@ -2694,17 +2835,60 @@ function renderVoteGroupHtml(inputId, votes, { upAttr, downAttr, inputAttr = '' 
   return `<div class="learning-vote-group"><button type="button" class="task-vote-btn" ${upAttr} title="Vote up">&#9650;</button><input type="number" class="task-vote-input" id="${inputId}" min="0" step="1" value="${votes || 0}" ${inputAttr} aria-label="Votes"><button type="button" class="task-vote-btn" ${downAttr} title="Vote down">&#9660;</button></div>`;
 }
 
+function buildEngageMetaHtml(l) {
+  const vc = l.viewCount || 0, dc = l.deferCount || 0;
+  const viewPill = vc > 0 ? `<span class="task-meta-pill learning-view-pill viewed" title="Opened / read ${vc} time(s)">&#128064; ${vc}x</span>`
+    : `<span class="task-meta-pill learning-view-pill unread" title="Not viewed yet">Unread</span>`;
+  const deferPill = (!l.completed && dc > 0) ? ` <span class="task-meta-pill learning-defer-pill" title="${l.cold ? 'Moved to Cold / Someday' : `Deferred ${dc}/3 times`}">&#9197; ${dc}${l.cold ? '' : '/3'}</span>` : '';
+  return `${viewPill}${deferPill}`;
+}
+
+function buildEngageControlsHtml(l, srcDate, { inModal = false, inBatch = false, revealText = false } = {}) {
+  const id = l.id, t = l.type || 'text';
+  if (t === 'youtube' || t === 'link') {
+    const openAct = inModal ? 'modal-open' : 'open', copyAct = inModal ? 'modal-copy' : 'copy';
+    const openLbl = t === 'youtube' ? '&#9654; Watch' : '&#8599; Open';
+    return `<div class="${inModal ? 'learning-modal-engage' : 'learning-engage-row'}"><button type="button" class="learning-engage-btn primary" data-learn-act="${openAct}" data-id="${id}" data-source="${srcDate}">${openLbl}${inModal ? (t === 'youtube' ? ' Video' : ' Link') : ''}</button><span class="learning-copy-wrap"><button type="button" class="learning-engage-btn" data-learn-act="${copyAct}" data-id="${id}" data-source="${srcDate}">&#128203; Copy Link</button>${inModal ? '<span class="learning-copy-status" role="status"></span>' : ''}</span></div>`;
+  }
+  if (t === 'file') {
+    const copyAct = inModal ? 'modal-copy' : 'copy';
+    return `<div class="${inModal ? 'learning-modal-engage' : 'learning-engage-row'}">${inModal ? '' : '<span class="learning-hidden-hint">&#128193; Path hidden</span>'}<span class="learning-copy-wrap"><button type="button" class="learning-engage-btn" data-learn-act="${copyAct}" data-id="${id}" data-source="${srcDate}">&#128203; Copy Path</button>${inModal ? '<span class="learning-copy-status" role="status"></span>' : ''}</span></div>`;
+  }
+  if (inModal) {
+    const contentHtml = l.content ? renderMarkdown(l.content) : '(no content)';
+    return `<div class="learning-modal-text-gate"><button type="button" class="learning-engage-btn primary" id="btnRevealLearningText" data-learn-act="modal-read" data-id="${id}" data-source="${srcDate}" aria-expanded="${revealText ? 'true' : 'false'}" aria-controls="learningModalHiddenContent"${revealText ? ' aria-disabled="true" hidden' : ''}>&#128214; Read Text</button><div id="learningModalHiddenContent"${revealText ? '' : ' hidden="until-found"'}><div class="learning-modal-content">${contentHtml}</div></div></div>`;
+  }
+  if (inBatch) {
+    const exp = quickBatchQueueState.expandedRowIds.has(id);
+    const revId = `qbReveal_${escapeAttr(id)}`, contentHtml = l.content ? renderMarkdown(l.content) : '(no content)';
+    return `<button type="button" class="learning-engage-btn primary" data-qb-read="${id}" data-id="${id}" data-source="${srcDate}" aria-expanded="${exp ? 'true' : 'false'}" aria-controls="${revId}">&#128214; ${exp ? 'Hide' : 'Read'}</button><div class="qb-row-reveal" id="${revId}"${exp ? '' : ' hidden="until-found"'}><div class="learning-modal-content">${contentHtml}</div></div>`;
+  }
+  return `<div class="learning-engage-row"><span class="learning-hidden-hint">&#128274; Text hidden</span><button type="button" class="learning-engage-btn primary" data-learn-act="read" data-id="${id}" data-source="${srcDate}">&#128214; Read</button></div>`;
+}
+
 function buildLearningTileHTML(l, isActive) {
-  const s = srsStatus(l), pClean = getPreviewContent(l).replace(/\r?\n+/g, ' '), tp = pClean.length > 100 ? `${pClean.slice(0, 100)}\u2026` : pClean;
+  const s = srsStatus(l);
   const title = l.title || (l.type === 'text' ? 'Note' : l.type === 'youtube' ? 'YouTube' : l.type === 'link' ? 'Link' : 'File');
-  const sk = `${l.id}|${l._sourceDate}`, selected = state.selectedLearningKeys.has(sk);
-  const curDeck = l.deck ? String(l.deck).trim() : '', deckSrc = l._sourceDate || l.currentDate || l.createdDate || state.selectedDateStr || '';
+  const srcDate = l._sourceDate || l.currentDate || l.createdDate || state.selectedDateStr || '';
+  const sk = `${l.id}|${srcDate}`, selected = state.selectedLearningKeys.has(sk);
+  const curDeck = l.deck ? String(l.deck).trim() : '';
   const hasPrev = l.prevDeck !== undefined && l.prevDeck !== null && String(l.prevDeck).trim() !== curDeck;
-  const prevBtn = hasPrev ? `<button type="button" class="learning-deck-revert-btn" data-learning-id="${l.id}" data-source-date="${deckSrc}" data-revert-deck="${escapeHtml(String(l.prevDeck).trim())}" title="Switch back to previous deck: ${escapeHtml(String(l.prevDeck).trim() || 'No deck')}">&#8592;</button>` : '';
-  const deckBtn = `${prevBtn}<button type="button" class="learning-deck-btn ${curDeck ? 'has-deck' : 'no-deck'}" data-learning-id="${l.id}" data-source-date="${deckSrc}" title="${curDeck ? `Switch Deck (Current: ${escapeHtml(curDeck)})` : 'Assign to Deck'}"><span class="deck-btn-icon">&#128218;</span> <span class="deck-btn-text">${escapeHtml(curDeck || '+ Deck')}</span> <span class="deck-btn-arrow">&#9662;</span></button>`;
+  const prevBtn = hasPrev ? `<button type="button" class="learning-deck-revert-btn" data-learning-id="${l.id}" data-source-date="${srcDate}" data-revert-deck="${escapeHtml(String(l.prevDeck).trim())}" title="Switch back to previous deck: ${escapeHtml(String(l.prevDeck).trim() || 'No deck')}">&#8592;</button>` : '';
+  const deckBtn = `${prevBtn}<button type="button" class="learning-deck-btn ${curDeck ? 'has-deck' : 'no-deck'}" data-learning-id="${l.id}" data-source-date="${srcDate}" title="${curDeck ? `Switch Deck (Current: ${escapeHtml(curDeck)})` : 'Assign to Deck'}"><span class="deck-btn-icon">&#128218;</span> <span class="deck-btn-text">${escapeHtml(curDeck || '+ Deck')}</span> <span class="deck-btn-arrow">&#9662;</span></button>`;
   const durBadge = (l.duration && !isNaN(l.duration) && Number(l.duration) > 0) ? `<span class="task-meta-pill" title="Duration: ${l.duration}m">&#9201; ${l.duration}m</span>` : '';
   const notesBadge = (l.notes && String(l.notes).trim()) ? `<span class="task-meta-pill learning-note-pill" title="${escapeHtml(String(l.notes).trim().slice(0, 200))}">&#128221; Notes</span>` : '';
-  return `<div class="learning-tile${l.completed ? ' completed' : ''}${isActive ? ' active-learning' : ''}${selected ? ' selected' : ''}" tabindex="-1" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}"><div class="learning-select-box${selected ? ' selected' : ''}" data-select-learning="${l.id}" data-select-source="${l._sourceDate}"></div><div class="learning-tile-drag" draggable="true" data-id="${l.id}" data-source="${l._sourceDate}" title="Drag into Calendar">&#10255;</div><div class="learning-tile-top"><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="learning-tile-title">${renderInlineMarkdown(title)}</span></div><div class="learning-tile-preview">${(l.type === 'text' || !l.type) ? renderInlineMarkdown(tp) : escapeHtml(tp)}</div><div class="learning-tile-bottom"><span class="srs-badge srs-${s.status}">${s.label}</span><div class="learning-tile-actions">${deckBtn}${durBadge}${notesBadge}${l.votes > 0 ? `<span class="task-meta-pill" title="Votes">&#9650; ${l.votes}</span>` : ''}</div></div></div>`;
+  const vc = l.viewCount || 0, dc = l.deferCount || 0;
+  const viewBadge = vc > 0 ? `<span class="task-meta-pill learning-view-pill viewed" title="Viewed ${vc} time(s)">&#128064; ${vc}x</span>` : '';
+  const deferBadge = (!l.completed && dc > 0) ? `<span class="task-meta-pill learning-defer-pill" title="Deferred ${dc}/3 times">&#9197; ${dc}${l.cold ? '' : '/3'}</span>` : '';
+  const restoreBtn = l.cold ? `<button type="button" class="learning-engage-btn restore" data-learn-act="restore-cold" data-id="${l.id}" data-source="${srcDate}" title="Restore from Cold archive to Today">&#8617; Restore</button>` : '';
+  return `<div class="learning-tile${l.completed ? ' completed' : ''}${l.cold ? ' cold-learning' : ''}${isActive ? ' active-learning' : ''}${selected ? ' selected' : ''}" tabindex="-1" draggable="true" data-id="${l.id}" data-source="${srcDate}"><div class="learning-select-box${selected ? ' selected' : ''}" data-select-learning="${l.id}" data-select-source="${srcDate}"></div><div class="learning-tile-drag" draggable="true" data-id="${l.id}" data-source="${srcDate}" title="Drag into Calendar">&#10255;</div><div class="learning-tile-top"><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="learning-tile-title">${renderInlineMarkdown(title)}</span></div>${buildEngageControlsHtml(l, srcDate, { inModal: false })}<div class="learning-tile-bottom"><span class="srs-badge srs-${s.status}">${s.label}</span><div class="learning-tile-actions">${restoreBtn}${deckBtn}${durBadge}${notesBadge}${viewBadge}${deferBadge}${l.votes > 0 ? `<span class="task-meta-pill" title="Votes">&#9650; ${l.votes}</span>` : ''}</div></div></div>`;
+}
+
+function buildQuickBatchTileHTML(b) {
+  const titlePreview = b.items.slice(0, 2).map((x) => x.title || 'Learning').join(' \u00b7 ');
+  const more = b.items.length > 2 ? ` +${b.items.length - 2} more` : '';
+  const viewedCnt = b.items.filter((x) => (x.viewCount || 0) > 0).length;
+  return `<div class="learning-tile learning-batch-tile" role="button" tabindex="0" data-batch-key="${escapeAttr(b.batchKey)}" aria-label="Quick Watch batch for ${escapeAttr(b.deckLabel)}, ${b.items.length} items, ${formatLearningDur(b.totalMin)}"><div class="learning-tile-top"><span class="learning-type-icon">&#9889;</span><span class="learning-tile-title">Quick Watch \u00b7 ${escapeHtml(b.deckLabel)}</span></div><div class="learning-batch-summary">${b.items.length} items \u00b7 ${Number(b.totalMin.toFixed(1))}m total</div><div class="learning-batch-titles">${escapeHtml(titlePreview + more)}</div><div class="learning-tile-bottom"><span class="srs-badge srs-new">&#9889; &lt;2m Batch</span><div class="learning-tile-actions">${b.deckName ? `<span class="deck-badge">&#128218; ${escapeHtml(b.deckName)}</span>` : ''}${viewedCnt > 0 ? `<span class="task-meta-pill learning-view-pill viewed">&#128064; ${viewedCnt}/${b.items.length}</span>` : ''}<span class="task-meta-pill">&#9654; Open</span></div></div></div>`;
 }
 
 export function renderLearningsToolbar() {
@@ -2744,13 +2928,56 @@ function countPendingByDeck(items, allDecks) {
   return { counts, undecked, total };
 }
 
+function partitionMicroBatches(items) {
+  virtualBatches.clear();
+  const byDeck = new Map(), regular = [];
+  for (const l of items) {
+    const dur = l.duration != null && !isNaN(l.duration) ? Number(l.duration) : 0;
+    if (!l.completed && !l.cold && dur > 0 && dur <= 2) {
+      const dn = l.deck ? String(l.deck).trim() : '', dk = dn.toLowerCase();
+      if (!byDeck.has(dk)) byDeck.set(dk, { deckName: dn, deckLabel: dn || 'No deck', items: [] });
+      byDeck.get(dk).items.push(l);
+    } else regular.push(l);
+  }
+  const batches = [];
+  for (const [dk, grp] of byDeck) {
+    if (grp.items.length < 2) { regular.push(...grp.items); continue; }
+    const chunks = [];
+    let cur = [], curMin = 0;
+    for (const item of grp.items) {
+      const d = Number(item.duration) || 0;
+      if (cur.length >= 8 || (cur.length >= 2 && curMin + d > 10)) { chunks.push(cur); cur = []; curMin = 0; }
+      cur.push(item); curMin += d;
+    }
+    if (cur.length === 1 && chunks.length) chunks[chunks.length - 1].push(cur[0]);
+    else if (cur.length === 1) { regular.push(cur[0]); continue; }
+    else if (cur.length) chunks.push(cur);
+    chunks.forEach((cItems, idx) => {
+      const batchKey = `qb_${dk || '_none'}_${idx}`;
+      const label = chunks.length > 1 ? `${grp.deckLabel} #${idx + 1}` : grp.deckLabel;
+      const bObj = { isBatch: true, batchKey, deckName: grp.deckName, deckLabel: label, items: cItems, totalMin: cItems.reduce((s, x) => s + (Number(x.duration) || 0), 0) };
+      virtualBatches.set(batchKey, bObj);
+      batches.push(bObj);
+    });
+  }
+  return { regular: sortLearningsByMode(regular), batches };
+}
+
 export function renderLearningsSection() {
   let learnings = [];
   const isSearching = learningsSearchQuery.trim().length > 0;
+  const coldAll = getColdLearnings();
+  const coldBadge = document.getElementById('coldLearningsCount'), coldBtn = document.getElementById('btnColdLearnings'), batchBtn = document.getElementById('btnBatchMicro'), sortSel = document.getElementById('learningSortSelect');
+  if (coldBadge) coldBadge.textContent = `(${coldAll.length})`;
+  if (coldBtn) { coldBtn.classList.toggle('active', showColdLearnings && !isSearching); coldBtn.setAttribute('aria-pressed', String(showColdLearnings && !isSearching)); }
+  if (batchBtn) { batchBtn.classList.toggle('active', isBatchMicroMode && !showColdLearnings && !isSearching); batchBtn.setAttribute('aria-pressed', String(isBatchMicroMode)); }
+  if (sortSel && sortSel.value !== learningSortMode) sortSel.value = learningSortMode;
+
   if (isSearching) {
     const q = learningsSearchQuery.trim().toLowerCase();
-    learnings = srsSort(getLearningIndex().filter((l) => [l.title, l.content, l.notes, l.url || l.filePath, l.deck].some((f) => (f || '').toLowerCase().includes(q))));
-  } else if (state.selectionMode === 'daily' && state.selectedDateStr) learnings = getLearningsDueForDate(state.selectedDateStr);
+    learnings = sortLearningsByMode(getLearningIndex().filter((l) => [l.title, l.content, l.notes, l.url || l.filePath, l.deck].some((f) => (f || '').toLowerCase().includes(q))));
+  } else if (showColdLearnings) learnings = coldAll;
+  else if (state.selectionMode === 'daily' && state.selectedDateStr) learnings = getLearningsDueForDate(state.selectedDateStr);
   else if (state.selectionMode === 'weekly' && state.selectedWeekId) {
     const wk = computeWeeksForMonth(state.currentYear, state.currentMonth).find((w) => w.id === state.selectedWeekId);
     if (wk) learnings = getLearningsDueForWeek(wk.dates || []);
@@ -2770,24 +2997,42 @@ export function renderLearningsSection() {
   if (state.deckFilter === '__none__') learnings = learnings.filter((l) => !l.deck || !String(l.deck).trim());
   else if (state.deckFilter) learnings = learnings.filter((l) => l.deck === state.deckFilter);
   const countEl = document.getElementById('learningsCount');
-  if (countEl) countEl.textContent = isSearching ? `(${learnings.length} found)` : (learnings.length > 0 ? `(${learnings.length})` : '');
+  if (countEl) countEl.textContent = isSearching ? `(${learnings.length} found)` : showColdLearnings ? `(Cold: ${learnings.length})` : (learnings.length > 0 ? `(${learnings.length})` : '');
   const activeSec = document.getElementById('learningsActiveSection'), activeGrid = document.getElementById('learningsActiveGrid'), grid = document.getElementById('learningsGrid');
-  const prevFoc = document.activeElement?.classList?.contains?.('learning-tile') ? document.activeElement.dataset?.id : null;
+  const ae = document.activeElement, inGrid = ae && ((activeGrid && activeGrid.contains(ae)) || (grid && grid.contains(ae)));
+  const prevFoc = ae?.classList?.contains?.('learning-tile') ? { kind: 'tile', id: ae.dataset?.id }
+    : (inGrid && ae?.dataset?.learnAct && ae?.dataset?.id) ? { kind: 'act', act: ae.dataset.learnAct, id: ae.dataset.id }
+    : (inGrid && ae?.classList?.contains?.('learning-batch-tile') && ae?.dataset?.batchKey) ? { kind: 'batch', key: ae.dataset.batchKey }
+    : null;
   const pA = activeGrid?.scrollTop || 0, pG = grid?.scrollTop || 0;
-  let al = null, ol = [...learnings];
-  if (!isSearching && learnings.length > 0) {
-    const voted = learnings.filter((l) => !l.completed && (l.votes || 0) > 0).sort((a, b) => ((b.votes || 0) - (a.votes || 0)) || ((a.duration && !isNaN(a.duration) ? +a.duration : Infinity) - (b.duration && !isNaN(b.duration) ? +b.duration : Infinity)));
-    if (voted.length) { al = voted[0]; ol = learnings.filter((l) => l.id !== al.id); }
+
+  let regularItems = learnings, batches = [];
+  if (!isSearching && !showColdLearnings && isBatchMicroMode) ({ regular: regularItems, batches } = partitionMicroBatches(learnings));
+  else virtualBatches.clear();
+
+  let al = null, ol = [...regularItems];
+  if (!isSearching && !showColdLearnings && learningSortMode === 'smart' && regularItems.length > 0) {
+    const voted = regularItems.filter((l) => !l.completed && (l.votes || 0) > 0).sort((a, b) => ((b.votes || 0) - (a.votes || 0)) || ((a.duration && !isNaN(a.duration) ? +a.duration : Infinity) - (b.duration && !isNaN(b.duration) ? +b.duration : Infinity)));
+    if (voted.length) { al = voted[0]; ol = regularItems.filter((l) => l.id !== al.id); }
   }
-  if (activeSec && activeGrid) { activeSec.style.display = (!isSearching && al) ? 'block' : 'none'; activeGrid.innerHTML = (!isSearching && al) ? buildLearningTileHTML(al, true) : ''; }
+  if (activeSec && activeGrid) { activeSec.style.display = (!isSearching && !showColdLearnings && al) ? 'block' : 'none'; activeGrid.innerHTML = (!isSearching && !showColdLearnings && al) ? buildLearningTileHTML(al, true) : ''; }
   if (grid) {
-    grid.innerHTML = ol.length ? ol.map((l) => buildLearningTileHTML(l, false)).join('') : `<div class="learnings-empty">${isSearching ? `No learnings matching "${escapeHtml(learningsSearchQuery.trim())}" across all dates.` : (state.deckFilter ? (state.deckFilter === '__none__' ? 'No undecked learnings here.' : 'No learnings in this deck here.') : 'No other learnings.')}</div>`;
+    const batchHtml = batches.map((b) => buildQuickBatchTileHTML(b)).join('');
+    const tileHtml = ol.map((l) => buildLearningTileHTML(l, false)).join('');
+    grid.innerHTML = (batchHtml || tileHtml) ? `${batchHtml}${tileHtml}` : `<div class="learnings-empty">${isSearching ? `No learnings matching "${escapeHtml(learningsSearchQuery.trim())}" across all dates.` : showColdLearnings ? 'No Cold / Someday learnings right now.' : (state.deckFilter ? (state.deckFilter === '__none__' ? 'No undecked learnings here.' : 'No learnings in this deck here.') : 'No other learnings.')}</div>`;
   }
   if (activeGrid && pA) activeGrid.scrollTop = pA;
   if (grid && pG) grid.scrollTop = pG;
   const findTile = (id) => id ? Array.from(document.querySelectorAll('#learningsActiveGrid .learning-tile,#learningsGrid .learning-tile')).find((n) => n.dataset?.id === id) : null;
   if (activeAddedHighlightId) findTile(activeAddedHighlightId)?.classList?.add('newly-added');
-  if (prevFoc) { const rt = findTile(prevFoc); if (rt) { rt.tabIndex = -1; rt.focus?.({ preventScroll: true }); } }
+  if (prevFoc?.kind === 'tile') { const rt = findTile(prevFoc.id); if (rt) { rt.tabIndex = -1; rt.focus?.({ preventScroll: true }); } }
+  else if (prevFoc?.kind === 'act') {
+    const rb = Array.from(document.querySelectorAll('#learningsActiveGrid [data-learn-act],#learningsGrid [data-learn-act]')).find((b) => b.dataset?.learnAct === prevFoc.act && b.dataset?.id === prevFoc.id);
+    rb?.focus?.({ preventScroll: true });
+  } else if (prevFoc?.kind === 'batch') {
+    const rbt = Array.from(document.querySelectorAll('#learningsGrid .learning-batch-tile')).find((b) => b.dataset?.batchKey === prevFoc.key);
+    rbt?.focus?.({ preventScroll: true });
+  }
   renderLearningsToolbar();
 }
 
@@ -2850,13 +3095,59 @@ function flushLearningModalNotes({ render = false } = {}) {
 
 function cleanupLearningModal() {
   flushLearningModalNotes({ render: true }); viewingNotesContext = null;
+  quickBatchModalKey = null; quickBatchQueueState.expandedRowIds.clear();
   document.getElementById('learningModal')?.classList.remove('completed');
   const body = document.getElementById('learningModalBody'); if (body) body.innerHTML = ''; editingLearningInfo = null;
 }
 export const closeLearningModal = () => ModalStack.close('learningModalOverlay');
 
-export function openLearningModal(id, sourceDate) {
+function renderQuickBatchModalBody() {
+  const titleEl = document.getElementById('learningModalTitle'), bodyEl = document.getElementById('learningModalBody');
+  if (!bodyEl || !titleEl) return;
+  const remaining = [];
+  for (const lid of quickBatchQueueState.origIds) {
+    const f = findLearningById(lid);
+    if (f?.learning && !f.learning.completed && !f.learning.cold) remaining.push({ ...f.learning, _sourceDate: f.dateStr });
+  }
+  const origTotal = quickBatchQueueState.origIds.length, doneCount = Math.max(0, origTotal - remaining.length);
+  const remMin = remaining.reduce((s, x) => s + (Number(x.duration) || 0), 0);
+  const pct = origTotal ? Math.round((doneCount / origTotal) * 100) : 100;
+  titleEl.innerHTML = `&#9889; Quick Watch \u00b7 ${escapeHtml(quickBatchQueueState.deckLabel)}`;
+  if (!remaining.length) {
+    bodyEl.innerHTML = `<div class="qb-progress-wrap"><div class="qb-progress-meta"><span>All ${origTotal} micro-learnings finished!</span><span>100%</span></div><div class="qb-progress-bar"><div class="qb-progress-fill" style="width:100%"></div></div></div><div class="qb-footer"><span style="font-size:var(--fs-xs);color:var(--success);font-weight:600;">&#10003; Session complete</span><button type="button" class="learning-modal-done" id="btnQbCloseDone">Close</button></div>`;
+    document.getElementById('btnQbCloseDone')?.addEventListener('click', closeLearningModal);
+    return;
+  }
+  const rowsHtml = remaining.map((l, idx) => {
+    const srcDate = l._sourceDate, title = l.title || (l.type === 'text' ? 'Note' : l.type === 'youtube' ? 'YouTube' : l.type === 'link' ? 'Link' : 'File');
+    const durPill = l.duration ? `<span class="task-meta-pill">&#9201; ${l.duration}m</span>` : '';
+    const vc = l.viewCount || 0, viewPill = vc > 0 ? `<span class="task-meta-pill learning-view-pill viewed">&#128064; ${vc}x</span>` : '';
+    const dc = l.deferCount || 0, defPill = dc > 0 ? `<span class="task-meta-pill learning-defer-pill">&#9197; ${dc}/3</span>` : '';
+    return `<div class="qb-row" data-qb-row="${l.id}"><div class="qb-row-main"><div class="qb-row-info"><span class="qb-row-num">${idx + 1}.</span><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="qb-row-title">${escapeHtml(title)}</span></div><div class="qb-row-badges">${durPill}${viewPill}${defPill}</div></div><div class="qb-row-actions">${buildEngageControlsHtml(l, srcDate, { inBatch: true })}<button type="button" class="learning-engage-btn" data-qb-defer="${l.id}" data-id="${l.id}" data-source="${srcDate}" title="Defer +1 week">&#9197; +1w</button><button type="button" class="learning-engage-btn restore" data-qb-done="${l.id}" data-id="${l.id}" data-source="${srcDate}">&#10003; Done</button></div></div>`;
+  }).join('');
+  bodyEl.innerHTML = `<div class="qb-progress-wrap"><div class="qb-progress-meta"><span>${doneCount}/${origTotal} cleared \u00b7 ${remaining.length} left</span><span>&#9201; ${Number(remMin.toFixed(1))} min remaining</span></div><div class="qb-progress-bar"><div class="qb-progress-fill" style="width:${pct}%"></div></div></div><div class="qb-list">${rowsHtml}</div><div class="qb-footer"><button type="button" class="learning-modal-done" id="btnQbDoneAll">&#10003; Mark All Remaining Done</button><button type="button" class="learning-engage-btn" id="btnQbTurnOffBatch">Turn Off Batch &lt;2m</button></div>`;
+  if (!('onbeforematch' in HTMLElement.prototype)) {
+    bodyEl.querySelectorAll('.qb-row-reveal[hidden="until-found"]').forEach((elR) => elR.removeAttribute('hidden'));
+  }
+}
+
+function openQuickBatchModal(batchKey) {
+  const b = virtualBatches.get(batchKey); if (!b?.items?.length) return;
+  flushLearningModalNotes({ render: false }); viewingNotesContext = null; editingLearningInfo = null;
+  quickBatchModalKey = batchKey;
+  quickBatchQueueState.batchKey = batchKey;
+  quickBatchQueueState.deckLabel = b.deckLabel;
+  quickBatchQueueState.origIds = b.items.map((x) => x.id);
+  quickBatchQueueState.completedCount = 0;
+  quickBatchQueueState.expandedRowIds.clear();
+  document.getElementById('learningModal')?.classList.remove('completed');
+  ModalStack.open('learningModalOverlay', cleanupLearningModal);
+  renderQuickBatchModalBody();
+}
+
+export function openLearningModal(id, sourceDate, { revealText = false } = {}) {
   flushLearningModalNotes({ render: false }); viewingNotesContext = null;
+  quickBatchModalKey = null; quickBatchQueueState.expandedRowIds.clear();
   let found = sourceDate ? (() => { const it = getData(sourceDate)?.learnings?.find((x) => x.id === id); return it ? { dateStr: sourceDate, learning: it } : null; })() : null;
   if (!found) found = findLearningById(id); if (!found) return;
   const l = found.learning, srs = srsStatus(l), titleEl = document.getElementById('learningModalTitle'), bodyEl = document.getElementById('learningModalBody');
@@ -2865,17 +3156,29 @@ export function openLearningModal(id, sourceDate) {
   let b = l.deck?.trim() ? `<div class="learning-modal-srs"><span class="learning-modal-srs-label">Deck:</span> <span class="deck-badge">&#128218; ${escapeHtml(l.deck)}</span></div>` : '';
   if (l.duration && !isNaN(l.duration) && Number(l.duration) > 0) b += `<div class="learning-modal-srs"><span class="learning-modal-srs-label">Duration:</span> <span class="task-meta-pill">&#9201; ${l.duration} min</span></div>`;
   b += `<div class="learning-modal-srs"><span class="learning-modal-srs-label">Status:</span> <span class="srs-badge srs-${srs.status}">${srs.label}</span>${l.currentDate ? ` <small style="color:var(--text-secondary)">(due: ${l.currentDate})</small>` : ''}</div>`;
+  b += `<div class="learning-modal-srs"><span class="learning-modal-srs-label">Activity:</span> <span id="lmEngageMeta" data-id="${l.id}">${buildEngageMetaHtml(l)}</span></div>`;
   b += `<div class="learning-modal-srs"><span class="learning-modal-srs-label">Votes:</span> ${renderVoteGroupHtml('lmVotes', l.votes, { upAttr: `data-action="modal-vote-up" data-id="${l.id}" data-source="${found.dateStr}"`, downAttr: `data-action="modal-vote-down" data-id="${l.id}" data-source="${found.dateStr}"`, inputAttr: `data-id="${l.id}" data-source="${found.dateStr}"` })}</div>`;
-  if (l.type === 'text') b += `<div class="learning-modal-content">${l.content ? renderMarkdown(l.content) : '(no content)'}</div>`;
-  else if (l.type === 'youtube' || l.type === 'link') { const url = l.content || l.url || ''; b += `<a class="learning-modal-link" href="${escapeHtml(url)}" target="_blank" rel="noopener">&#128279; ${escapeHtml(url)}</a>`; }
-  else if (l.type === 'file') { const fp = l.filePath || l.content || ''; b += `<div class="learning-modal-file"><span>&#128193; ${escapeHtml(fp)}</span><button type="button" class="file-path-copy" data-copy-path="${escapeHtml(fp)}">&#128203;</button></div>`; }
+  b += buildEngageControlsHtml(l, found.dateStr, { inModal: true, revealText });
   const savedNotes = String(l.notes || '');
   b += `<div class="learning-modal-notes-section"><div class="learning-modal-notes-header"><label class="learning-modal-srs-label" for="learningModalNotes">&#128221; Notes</label><div class="learning-modal-notes-tools"><span class="learning-modal-notes-status" id="learningModalNotesStatus"></span><div class="learning-modal-notes-tabs"><button type="button" class="learning-tab-btn" id="btnModalNotesWrite">&#9998; Write</button><button type="button" class="learning-tab-btn active" id="btnModalNotesPreview">&#128065; Preview</button></div></div></div><textarea id="learningModalNotes" class="learning-modal-notes-input" style="display:none;" placeholder="Jot down important points, key takeaways, or timestamps...">${escapeHtml(savedNotes)}</textarea><div id="learningModalNotesPreview" class="learning-modal-content learning-modal-notes-preview"></div></div>`;
   if (!l.completed) b += `<div class="learning-modal-srs-label" style="margin-top:8px;">Defer:</div><div class="learning-modal-defer">${getDeferMultiplierSelectHtml('learningModalDeferMult', state.currentLearningDeferMult)}${[-7, -1, 1, 7, 30].map((d) => `<button type="button" class="learning-modal-defer-btn" data-action="modal-defer" data-id="${l.id}" data-source="${found.dateStr}" data-days="${d}">${d < 0 ? (d === -7 ? '\u22121w' : '\u22121d') : (d === 1 ? '+1d' : d === 7 ? '+1w' : '+1m')}</button>`).join('')}</div>`;
-  b += `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">${!l.completed ? `<button type="button" class="learning-modal-done" data-action="modal-done" data-id="${l.id}" data-source="${found.dateStr}">&#10003; Done</button>` : ''}<button type="button" class="learning-modal-delete" data-action="modal-delete" data-id="${l.id}" data-source="${found.dateStr}">&#128465; Delete</button><button type="button" class="learning-modal-rating-btn" data-action="modal-edit" data-id="${l.id}" data-source="${found.dateStr}" style="border-color:var(--warning-border);color:var(--warning);">&#9998; Edit</button></div>`;
+  b += `<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">${l.cold ? `<button type="button" class="learning-engage-btn restore" data-action="modal-restore-cold" data-id="${l.id}" data-source="${found.dateStr}">&#8617; Restore to Today</button>` : ''}${!l.completed ? `<button type="button" class="learning-modal-done" data-action="modal-done" data-id="${l.id}" data-source="${found.dateStr}">&#10003; Done</button>` : ''}<button type="button" class="learning-modal-delete" data-action="modal-delete" data-id="${l.id}" data-source="${found.dateStr}">&#128465; Delete</button><button type="button" class="learning-modal-rating-btn" data-action="modal-edit" data-id="${l.id}" data-source="${found.dateStr}" style="border-color:var(--warning-border);color:var(--warning);">&#9998; Edit</button></div>`;
   bodyEl.innerHTML = b;
   document.getElementById('learningModal')?.classList.toggle('completed', !!l.completed);
   ModalStack.open('learningModalOverlay', cleanupLearningModal);
+
+  const hidEl = document.getElementById('learningModalHiddenContent'), revBtn = document.getElementById('btnRevealLearningText');
+  if (hidEl) {
+    if (!('onbeforematch' in HTMLElement.prototype) && hidEl.getAttribute('hidden') === 'until-found') {
+      hidEl.removeAttribute('hidden');
+      if (revBtn) { revBtn.setAttribute('aria-expanded', 'true'); revBtn.setAttribute('aria-disabled', 'true'); }
+    }
+    hidEl.addEventListener?.('beforematch', () => {
+      if (revBtn) { revBtn.setAttribute('aria-expanded', 'true'); revBtn.setAttribute('aria-disabled', 'true'); revBtn.hidden = true; }
+      recordLearningView(l.id, found.dateStr, { rerender: true });
+    });
+  }
+  if (revealText && (l.type === 'text' || !l.type)) recordLearningView(l.id, found.dateStr, { rerender: true });
 
   viewingNotesContext = { id: l.id, sourceDate: found.dateStr, savedNotes, notesTimer: null, undoPushed: false, dirty: false };
   const ta = document.getElementById('learningModalNotes'), prevEl = document.getElementById('learningModalNotesPreview'),
@@ -2967,10 +3270,21 @@ function openLearningFormModal(isEdit, id = null) {
 async function focusAddedLearning(id, targetDate, deck = '') {
   const seq = ++learningFocusSeq; activeAddedHighlightId = null; clearTimeout(learningHighlightTimer);
   expandSectionIfCollapsed('learningsSection');
-  const findTile = (lid) => Array.from(document.querySelectorAll('#learningsActiveGrid .learning-tile,#learningsGrid .learning-tile')).find((n) => n.dataset?.id === lid);
+  const findTile = (lid) => {
+    const all = Array.from(document.querySelectorAll('#learningsActiveGrid .learning-tile,#learningsGrid .learning-tile'));
+    const direct = all.find((n) => n.dataset?.id === lid);
+    if (direct) return direct;
+    if (isBatchMicroMode) {
+      for (const [bk, bObj] of virtualBatches) {
+        if (bObj.items.some((x) => x.id === lid)) return all.find((n) => n.dataset?.batchKey === bk) || null;
+      }
+    }
+    return null;
+  };
   let tile = findTile(id);
   if (!tile) {
     let needs = false;
+    if (showColdLearnings) { showColdLearnings = false; needs = true; }
     if (learningsSearchQuery.trim()) {
       learningsSearchQuery = '';
       const si = document.getElementById('learningsSearchInput'), sc = document.getElementById('learningsSearchClear');
@@ -3021,9 +3335,27 @@ function initLearnings() {
   document.getElementById('btnAddLearning')?.addEventListener('click', () => openLearningFormModal(false));
   document.getElementById('btnOldestDue')?.addEventListener('click', () => {
     const todayStr = getTodayStr(); let od = null;
-    getLearningIndex().forEach((l) => { if (!l.completed && l.currentDate && l.currentDate <= todayStr && (!od || l.currentDate < od)) od = l.currentDate; });
+    getLearningIndex().forEach((l) => { if (!l.completed && !l.cold && l.currentDate && l.currentDate <= todayStr && (!od || l.currentDate < od)) od = l.currentDate; });
     if (!od) return alert('No due learnings found.');
+    if (showColdLearnings) showColdLearnings = false;
     flushDebounced(); emit('calendar:select-date', { dateStr: od, animate: true });
+  });
+  const sortSel = document.getElementById('learningSortSelect');
+  if (sortSel) { ['click', 'mousedown', 'pointerdown'].forEach((ev) => sortSel.addEventListener(ev, (e) => e.stopPropagation())); sortSel.addEventListener('change', () => { learningSortMode = sortSel.value || 'smart'; renderLearningsSection(); }); }
+  const batchMicroBtn = document.getElementById('btnBatchMicro');
+  batchMicroBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    isBatchMicroMode = !isBatchMicroMode;
+    try { appStorage.setItem(KEYS.LEARNING_BATCH_MICRO, isBatchMicroMode ? '1' : '0'); } catch {}
+    if (isBatchMicroMode && showColdLearnings) showColdLearnings = false;
+    renderLearningsSection();
+  });
+  const coldBtn = document.getElementById('btnColdLearnings');
+  coldBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    showColdLearnings = !showColdLearnings;
+    clearLearningSelections();
+    renderLearningsSection();
   });
   const deckSel = document.getElementById('deckFilterSelect');
   if (deckSel) { ['click', 'mousedown', 'pointerdown'].forEach((ev) => deckSel.addEventListener(ev, (e) => e.stopPropagation())); deckSel.addEventListener('change', () => { state.deckFilter = deckSel.value; renderLearningsSection(); }); }
@@ -3042,6 +3374,10 @@ function initLearnings() {
   ['learningsActiveGrid', 'learningsGrid'].forEach((gid) => {
     const g = document.getElementById(gid); if (!g) return;
     g.addEventListener('click', (e) => {
+      const actBtn = e.target.closest('[data-learn-act]');
+      if (actBtn) { e.stopPropagation(); e.preventDefault(); return engageLearningAction(actBtn.dataset.learnAct, actBtn.dataset.id, actBtn.dataset.source, { btnEl: actBtn }); }
+      const batchTile = e.target.closest('.learning-batch-tile');
+      if (batchTile?.dataset.batchKey) { e.stopPropagation(); return openQuickBatchModal(batchTile.dataset.batchKey); }
       const rb = e.target.closest('.learning-deck-revert-btn'); if (rb) { e.stopPropagation(); e.preventDefault(); return switchLearningDeck(rb.dataset.learningId, rb.dataset.sourceDate, rb.dataset.revertDeck || ''); }
       const db = e.target.closest('.learning-deck-btn'); if (db) { e.stopPropagation(); e.preventDefault(); return openDeckPickerMenu(db, db.dataset.learningId, db.dataset.sourceDate); }
       const sb = e.target.closest('.learning-select-box');
@@ -3051,7 +3387,10 @@ function initLearnings() {
       if (anySelectionActive()) { e.stopPropagation(); const k = `${tile.dataset.id}|${tile.dataset.source}`; if (state.selectedLearningKeys.has(k)) state.selectedLearningKeys.delete(k); else state.selectedLearningKeys.add(k); const onF = state.selectedLearningKeys.has(k); tile.classList.toggle('selected', onF); tile.querySelector('.learning-select-box')?.classList.toggle('selected', onF); return renderLearningsToolbar(); }
       openLearningModal(tile.dataset.id, tile.dataset.source);
     });
-    g.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target?.classList?.contains('learning-tile')) { e.preventDefault(); openLearningModal(e.target.dataset.id, e.target.dataset.source); } });
+    g.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target?.classList?.contains('learning-batch-tile')) { e.preventDefault(); return openQuickBatchModal(e.target.dataset.batchKey); }
+      if (e.key === 'Enter' && e.target?.classList?.contains('learning-tile')) { e.preventDefault(); openLearningModal(e.target.dataset.id, e.target.dataset.source); }
+    });
     g.addEventListener('dragstart', (e) => {
       if (e.target.closest('.learning-select-box,button,input')) return;
       const tile = e.target.closest('.learning-tile'), f = (e.target.closest('.learning-tile-drag')?.dataset?.id || tile?.dataset?.id) ? findLearningById(e.target.closest('.learning-tile-drag')?.dataset?.id || tile?.dataset?.id) : null;
@@ -3095,7 +3434,7 @@ function initLearnings() {
           const base = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : (learning.currentDate || originDate || getTodayStr());
           let nd = addDaysToDateStr(base, days); if (days > 0 && nd <= base) nd = addDaysToDateStr(base, 1);
           return nd;
-        }, { undoLabel: `Defer ${items.length} learning${items.length === 1 ? '' : 's'}` });
+        }, { undoLabel: `Defer ${items.length} learning${items.length === 1 ? '' : 's'}`, isDefer: true });
         return;
       }
       if (kind === 'bulk-delete') { if (!confirm(`Delete ${keys.length} learning(s)?`)) return; const ops = keys.slice(); clearLearningSelections(); ops.forEach((k) => { const i = k.lastIndexOf('|'); if (i > -1) deleteLearning(k.slice(0, i), k.slice(i + 1)); }); clearLearningSelections(); return renderLearningsSection(); }
@@ -3127,7 +3466,57 @@ function initLearnings() {
   document.getElementById('learningModalClose')?.addEventListener('click', closeLearningModal);
   lOv?.addEventListener('click', (e) => { if (e.target === lOv) closeLearningModal(); });
   const lmBody = document.getElementById('learningModalBody');
+  lmBody?.addEventListener('beforematch', (e) => {
+    const rev = e.target.closest('.qb-row-reveal'); if (!rev) return;
+    const row = rev.closest('.qb-row'), lid = row?.dataset.qbRow;
+    if (lid) {
+      quickBatchQueueState.expandedRowIds.add(lid);
+      const btn = row.querySelector('[data-qb-read]');
+      if (btn) { btn.setAttribute('aria-expanded', 'true'); btn.textContent = '\ud83d\udcd6 Hide'; }
+      recordLearningView(lid, null, { rerender: false });
+      renderLearningsSection();
+    }
+  }, true);
   lmBody?.addEventListener('click', (e) => {
+    const qbRead = e.target.closest('[data-qb-read]');
+    if (qbRead) {
+      const id = qbRead.dataset.id, src = qbRead.dataset.source;
+      if (quickBatchQueueState.expandedRowIds.has(id)) { quickBatchQueueState.expandedRowIds.delete(id); renderQuickBatchModalBody(); }
+      else { quickBatchQueueState.expandedRowIds.add(id); recordLearningView(id, src, { rerender: true }); }
+      return;
+    }
+    const qbDefer = e.target.closest('[data-qb-defer]');
+    if (qbDefer) return deferLearning(qbDefer.dataset.id, 7, qbDefer.dataset.source);
+    const qbDone = e.target.closest('[data-qb-done]');
+    if (qbDone) return markLearningDone(qbDone.dataset.id, qbDone.dataset.source);
+    if (e.target.closest('#btnQbDoneAll')) {
+      const rem = quickBatchQueueState.origIds.map((lid) => findLearningById(lid)).filter((f) => f?.learning && !f.learning.completed && !f.learning.cold);
+      if (!rem.length) return;
+      pushUndo(`Complete ${rem.length} batch learning${rem.length === 1 ? '' : 's'}`);
+      const now = Date.now(), byDs = new Map();
+      for (const f of rem) {
+        if (!byDs.has(f.dateStr)) byDs.set(f.dateStr, new Set());
+        byDs.get(f.dateStr).add(f.learning.id);
+      }
+      for (const [ds, ids] of byDs) {
+        const d = structuredClone(getData(ds)); if (!d?.learnings) continue;
+        d.learnings.forEach((l) => { if (ids.has(l.id)) { l.completed = true; l.completedAt = now; l.cold = false; delete l.coldAt; l.updatedAt = now; quickBatchQueueState.completedCount++; } });
+        saveData(ds, d);
+      }
+      renderLearningsSection(); renderQuickBatchModalBody();
+      emit('data:mutated', { source: 'learnings', dates: Array.from(byDs.keys()) });
+      scheduleCloudPush(200);
+      return;
+    }
+    if (e.target.closest('#btnQbTurnOffBatch')) {
+      isBatchMicroMode = false;
+      try { appStorage.setItem(KEYS.LEARNING_BATCH_MICRO, '0'); } catch {}
+      closeLearningModal(); renderLearningsSection(); return;
+    }
+    const actBtn = e.target.closest('[data-learn-act]');
+    if (actBtn) return engageLearningAction(actBtn.dataset.learnAct, actBtn.dataset.id, actBtn.dataset.source, { btnEl: actBtn });
+    const mr = e.target.closest('[data-action="modal-restore-cold"]');
+    if (mr) { const { id, source } = mr.dataset; closeLearningModal(); return restoreColdLearning(id, source); }
     const cp = e.target.closest('[data-copy-path]'); if (cp) return copyToClipboard(cp.dataset.copyPath);
     const vb = e.target.closest('[data-action="modal-vote-up"],[data-action="modal-vote-down"]');
     if (vb) { const next = updateLearningVotes(vb.dataset.id, vb.dataset.source, vb.dataset.action === 'modal-vote-up' ? 1 : -1, { isDelta: true }); const inp = document.getElementById('lmVotes'); if (inp && next !== null) inp.value = String(next); return; }
@@ -3189,7 +3578,7 @@ function initLearnings() {
   on('idb:ready', renderLearningsSection);
   on('sync:applied', (p) => { if (!p?.skipActiveEditor) renderLearningsSection(); });
   on('undo:restored', renderLearningsSection);
-  on('date:selected', () => { activeAddedHighlightId = null; renderLearningsSection(); });
+  on('date:selected', () => { activeAddedHighlightId = null; showColdLearnings = false; renderLearningsSection(); });
   on('data:mutated', (p) => { if (p?.source !== 'learnings' && p?.source !== 'note-only') renderLearningsSection(); });
 }
 
