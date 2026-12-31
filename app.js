@@ -2712,7 +2712,7 @@ export function recordLearningView(id, sd, { rerender = true } = {}) {
   const d = structuredClone(getData(f.dateStr)), l = d?.learnings?.find((x) => x.id === id);
   if (!l) return null;
   const now = Date.now();
-  l.viewCount = (l.viewCount || 0) + 1; l.lastViewedAt = now; l.updatedAt = now;
+  l.viewCount = (l.viewCount || 0) + 1; l.lastViewedAt = now; if (!l.cold) l.deferCount = 0; l.updatedAt = now;
   saveData(f.dateStr, d);
   const lmMeta = document.getElementById('lmEngageMeta');
   if (lmMeta && lmMeta.dataset.id === id) lmMeta.innerHTML = buildEngageMetaHtml(l);
@@ -2839,7 +2839,7 @@ function buildEngageMetaHtml(l) {
   const vc = l.viewCount || 0, dc = l.deferCount || 0;
   const viewPill = vc > 0 ? `<span class="task-meta-pill learning-view-pill viewed" title="Opened / read ${vc} time(s)">&#128064; ${vc}x</span>`
     : `<span class="task-meta-pill learning-view-pill unread" title="Not viewed yet">Unread</span>`;
-  const deferPill = (!l.completed && dc > 0) ? ` <span class="task-meta-pill learning-defer-pill" title="${l.cold ? 'Moved to Cold / Someday' : `Deferred ${dc}/3 times`}">&#9197; ${dc}${l.cold ? '' : '/3'}</span>` : '';
+  const deferPill = (!l.completed && dc > 0) ? ` <span class="task-meta-pill learning-defer-pill" title="${l.cold ? 'Moved to Cold / Someday' : `Deferred ${dc}/3 times without viewing`}">&#9197; ${dc}${l.cold ? '' : '/3'}</span>` : '';
   return `${viewPill}${deferPill}`;
 }
 
@@ -2879,7 +2879,7 @@ function buildLearningTileHTML(l, isActive) {
   const notesBadge = (l.notes && String(l.notes).trim()) ? `<span class="task-meta-pill learning-note-pill" title="${escapeHtml(String(l.notes).trim().slice(0, 200))}">&#128221; Notes</span>` : '';
   const vc = l.viewCount || 0, dc = l.deferCount || 0;
   const viewBadge = vc > 0 ? `<span class="task-meta-pill learning-view-pill viewed" title="Viewed ${vc} time(s)">&#128064; ${vc}x</span>` : '';
-  const deferBadge = (!l.completed && dc > 0) ? `<span class="task-meta-pill learning-defer-pill" title="Deferred ${dc}/3 times">&#9197; ${dc}${l.cold ? '' : '/3'}</span>` : '';
+  const deferBadge = (!l.completed && dc > 0) ? `<span class="task-meta-pill learning-defer-pill" title="${l.cold ? 'Moved to Cold / Someday' : `Deferred ${dc}/3 times without viewing`}">&#9197; ${dc}${l.cold ? '' : '/3'}</span>` : '';
   const restoreBtn = l.cold ? `<button type="button" class="learning-engage-btn restore" data-learn-act="restore-cold" data-id="${l.id}" data-source="${srcDate}" title="Restore from Cold archive to Today">&#8617; Restore</button>` : '';
   return `<div class="learning-tile${l.completed ? ' completed' : ''}${l.cold ? ' cold-learning' : ''}${isActive ? ' active-learning' : ''}${selected ? ' selected' : ''}" tabindex="-1" draggable="true" data-id="${l.id}" data-source="${srcDate}"><div class="learning-select-box${selected ? ' selected' : ''}" data-select-learning="${l.id}" data-select-source="${srcDate}"></div><div class="learning-tile-drag" draggable="true" data-id="${l.id}" data-source="${srcDate}" title="Drag into Calendar">&#10255;</div><div class="learning-tile-top"><span class="learning-type-icon">${getTypeIcon(l.type)}</span><span class="learning-tile-title">${renderInlineMarkdown(title)}</span></div>${buildEngageControlsHtml(l, srcDate, { inModal: false })}<div class="learning-tile-bottom"><span class="srs-badge srs-${s.status}">${s.label}</span><div class="learning-tile-actions">${restoreBtn}${deckBtn}${durBadge}${notesBadge}${viewBadge}${deferBadge}${l.votes > 0 ? `<span class="task-meta-pill" title="Votes">&#9650; ${l.votes}</span>` : ''}</div></div></div>`;
 }
@@ -3527,7 +3527,7 @@ function initLearnings() {
     const eb = e.target.closest('[data-action="modal-edit"]');
     if (eb) { const { id, source } = eb.dataset; flushLearningModalNotes({ render: false }); viewingNotesContext = null; closeLearningModal(); openLearningFormModal(true, id); return; }
     const df = e.target.closest('[data-action="modal-defer"]');
-    if (df) { const m = parseInt(document.getElementById('learningModalDeferMult')?.value || state.currentLearningDeferMult || 1, 10) || 1; state.currentLearningDeferMult = m; flushLearningModalNotes({ render: false }); viewingNotesContext = null; deferLearning(df.dataset.id, parseInt(df.dataset.days, 10) * m, df.dataset.source); }
+    if (df) { const m = parseInt(document.getElementById('learningModalDeferMult')?.value || state.currentLearningDeferMult || 1, 10) || 1; state.currentLearningDeferMult = m; flushLearningModalNotes({ render: false }); viewingNotesContext = null; if (!quickBatchModalKey) closeLearningModal(); deferLearning(df.dataset.id, parseInt(df.dataset.days, 10) * m, df.dataset.source); }
   });
   lmBody?.addEventListener('input', (e) => { if (e.target.id === 'lmVotes' && e.target.value !== '') updateLearningVotes(e.target.dataset.id, e.target.dataset.source, e.target.value, { isDelta: false, skipRender: true }); });
   const commitModalVotes = (e) => { if (e.target.id !== 'lmVotes') return; flushDebounced(); const next = updateLearningVotes(e.target.dataset.id, e.target.dataset.source, e.target.value, { isDelta: false, skipRender: false }); if (next !== null) e.target.value = String(next); };

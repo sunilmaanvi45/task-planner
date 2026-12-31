@@ -32,7 +32,7 @@ const bindOverlay = (ovId, closeFn, ...closeBtnIds) => {
 // ============================================================================
 const CLIENT_SESSION_ID = `client_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
 let supabaseClient = null, isApplyingRemoteUpdate = false, hasPendingLocalEdits = !!state.pendingSyncMutations;
-let isTabResuming = false, lastAppliedRemoteUpdatedAt = null, cloudPushTimer = null, realtimeChannel = null;
+let isTabResuming = false, lastAppliedRemoteUpdatedAt = null, cloudPushTimer = null, realtimeChannel = null, isPushingToCloud = false, queuedCloudPush = false;
 const sessionTouchedAt = new Map(), seenRemoteDeleteTs = new Map();
 
 const asStr = (v) => (v === undefined || v === null) ? null : (typeof v === 'object' ? JSON.stringify(v) : String(v));
@@ -113,22 +113,39 @@ function mergeContacts(curLocalVal, remoteStrVal, localPayload, remotePayload, s
   return { str, applied: added > 0 || updated > 0 || curLocalVal !== str, newer: localShielded || merged.length !== remoteArr.length || curLocalVal !== str };
 }
 
-function mergeDayArrays(k, localDay, remoteDay, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap = {}, remoteDelMap = {}, delLrnMap = {}) {
+function buildDayOccIndex(payload, parsedByKey = null) {
+  const byField = { tasks: new Map(), learnings: new Map() };
+  if (!payload || typeof payload !== 'object') return byField;
+  const payloadTsMap = payload._meta_timestamps || {};
+  for (const pk in payload) {
+    if ((!pk.startsWith('td_') && !pk.startsWith('tdw_')) || pk.startsWith('td_pj_') || pk.startsWith('td_pert_') || pk.startsWith('td_eisen_')) continue;
+    const po = parsedByKey?.has(pk) ? parsedByKey.get(pk) : parseSafe(payload[pk]);
+    if (!po || typeof po !== 'object') continue;
+    const pTs = payloadTsMap[pk] || 0;
+    for (const field of ['tasks', 'learnings']) {
+      const arr = po[field];
+      if (!Array.isArray(arr) || !arr.length) continue;
+      const fMap = byField[field];
+      for (const x of arr) {
+        if (!x?.id) continue;
+        const ts = Math.max(x.movedAt || 0, x.updatedAt || 0, pTs);
+        let list = fMap.get(x.id);
+        if (!list) { list = []; fMap.set(x.id, list); }
+        list.push({ pk, ts });
+      }
+    }
+  }
+  return byField;
+}
+
+function mergeDayArrays(k, localDay, remoteDay, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap = {}, remoteDelMap = {}, delLrnMap = {}, getOccIdx = null) {
   const curDs = k.startsWith('td_') ? k.slice(3) : k.slice(4);
   const movedElsewhere = (tid) => Boolean(tid && taskLocMap[tid]?.dateStr && taskLocMap[tid].dateStr !== curDs);
   const onOtherDate = (field, id, payload, curItemTs = 0) => {
     if (!id || !payload) return false;
-    const payloadTsMap = payload._meta_timestamps || {};
-    for (const pk in payload) {
-      if (pk === k || (!pk.startsWith('td_') && !pk.startsWith('tdw_')) || pk.startsWith('td_pj_') || pk.startsWith('td_pert_')) continue;
-      const po = parseSafe(payload[pk]);
-      const hit = Array.isArray(po?.[field]) ? po[field].find((x) => x?.id === id) : null;
-      if (hit) {
-        const hitTs = Math.max(hit.movedAt || 0, hit.updatedAt || 0, payloadTsMap[pk] || 0);
-        if (!curItemTs || hitTs >= curItemTs) return true;
-      }
-    }
-    return false;
+    const idx = getOccIdx ? getOccIdx(payload) : buildDayOccIndex(payload);
+    const hits = idx?.[field]?.get(id);
+    return Boolean(hits?.some((h) => h.pk !== k && (!curItemTs || h.ts >= curItemTs)));
   };
   const mergeList = (lArr, rArr, field, checkDel) => {
     const m = new Map();
@@ -198,6 +215,15 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
   }
   const taskLocMap = parseSafe(localPayload?.tp_task_locations || storage.getItem(KEYS.TASK_LOCATIONS) || remotePayload?.tp_task_locations, {});
   const allKeys = new Set([...Object.keys(localPayload || {}).filter(isSyncableKey), ...Object.keys(remotePayload || {}).filter(isSyncableKey), ...Object.keys(localDelMap).filter(isSyncableKey), ...Object.keys(remoteDelMap).filter(isSyncableKey)]);
+  const parsedLocalDays = new Map(), parsedRemoteDays = new Map(), occCache = new Map();
+  const getOccIdx = (payload) => {
+    if (!payload) return null;
+    if (occCache.has(payload)) return occCache.get(payload);
+    const pre = payload === localPayload ? parsedLocalDays : (payload === remotePayload ? parsedRemoteDays : null);
+    const idx = buildDayOccIndex(payload, pre);
+    occCache.set(payload, idx);
+    return idx;
+  };
 
   const applyRecency = (k, curLocal, remoteStr, lTs, rTs) => {
     if (remoteStr !== null && (curLocal == null || rTs > lTs + 500)) {
@@ -212,8 +238,13 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
     let curLocalVal = localPayload?.[k] !== undefined ? asStr(localPayload[k]) : storage.getItem(k);
     let remoteStrVal = remotePayload?.[k] !== undefined ? asStr(remotePayload[k]) : null;
     const rawLocalTs = localTsMap[k] || 0, rawRemoteTs = remoteTsMap[k] || (remoteStrVal !== null ? remoteDefTs : 0);
-    const lObjMeta = (curLocalVal && (/^(td_|lrn_|tsk_)/.test(k))) ? parseSafe(curLocalVal) : null;
-    const rObjMeta = (remoteStrVal && (/^(td_|lrn_|tsk_)/.test(k))) ? parseSafe(remoteStrVal) : null;
+    const isDayOrEntity = /^(td_|tdw_|lrn_|tsk_)/.test(k) && !k.startsWith(KEYS.PJ_PREFIX) && !k.startsWith(KEYS.PERT_PREFIX) && !k.startsWith(KEYS.EISEN_PREFIX);
+    let lObjMeta = (curLocalVal && isDayOrEntity) ? parseSafe(curLocalVal) : null;
+    let rObjMeta = (remoteStrVal && isDayOrEntity) ? parseSafe(remoteStrVal) : null;
+    if (k.startsWith('td_') || k.startsWith('tdw_')) {
+      if (lObjMeta && localPayload?.[k] !== undefined) parsedLocalDays.set(k, lObjMeta);
+      if (rObjMeta && remotePayload?.[k] !== undefined) parsedRemoteDays.set(k, rObjMeta);
+    }
     const localTs = Math.max(rawLocalTs, getEntityMaxTs(lObjMeta));
     const remoteTs = Math.max(rawRemoteTs, getEntityMaxTs(rObjMeta));
     const rDelTs = remoteDelMap[k] || 0, lDelTs = localDelMap[k] || 0;
@@ -267,8 +298,8 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       const str = JSON.stringify(mergedLoc); storage.setItem(k, str, { silent: true }); mergedItems[k] = str; mergedTimestamps[k] = Math.max(localTs, remoteTs, Date.now()); continue;
     }
     if (k.startsWith(KEYS.STORAGE_PREFIX) || k.startsWith(KEYS.WEEK_PREFIX)) {
-      const prune = (s) => {
-        const obj = parseSafe(s); if (!obj || typeof obj !== 'object') return s;
+      const prune = (s, preObj) => {
+        const obj = preObj || parseSafe(s); if (!obj || typeof obj !== 'object') return { str: s, obj };
         let mod = false; const next = { ...obj };
         if (Array.isArray(obj.tasks) && Object.keys(delTaskMap).length) {
           const kept = obj.tasks.filter((t) => t?.id && !delTaskMap[t.id]);
@@ -278,10 +309,12 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
           const keptL = obj.learnings.filter((l) => l?.id && !delLrnMap[l.id]);
           if (keptL.length !== obj.learnings.length) { next.learnings = keptL; mod = true; }
         }
-        return mod ? (isDayEmpty(next) ? null : JSON.stringify(next)) : s;
+        if (!mod) return { str: s, obj };
+        return isDayEmpty(next) ? { str: null, obj: null } : { str: JSON.stringify(next), obj: next };
       };
       const prevRemote = remoteStrVal;
-      remoteStrVal = prune(remoteStrVal); const nextL = prune(curLocalVal);
+      const prR = prune(remoteStrVal, rObjMeta); remoteStrVal = prR.str; rObjMeta = prR.obj;
+      const prL = prune(curLocalVal, lObjMeta); const nextL = prL.str; lObjMeta = prL.obj;
       if (nextL !== curLocalVal) {
         curLocalVal = nextL;
         if (nextL) storage.setItem(k, nextL, { silent: true });
@@ -317,7 +350,7 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
     }
     if (k.startsWith('tsk_')) {
       const tid = k.slice(4);
-      const lt = parseSafe(curLocalVal), rt = parseSafe(remoteStrVal), lT = Math.max(localTs, lt?.updatedAt || 0, lt?.movedAt || 0), rT = Math.max(remoteTs, rt?.updatedAt || 0, rt?.movedAt || 0);
+      const lt = lObjMeta || parseSafe(curLocalVal), rt = rObjMeta || parseSafe(remoteStrVal), lT = Math.max(localTs, lt?.updatedAt || 0, lt?.movedAt || 0), rT = Math.max(remoteTs, rt?.updatedAt || 0, rt?.movedAt || 0);
       if (remoteStrVal !== null && (curLocalVal == null || rT > lT)) {
         if (remoteStrVal !== curLocalVal) { storage.setItem(k, remoteStrVal, { silent: true }); localAppliedRemoteChanges = true; if (rt?.dateStr) recordTaskLocation(tid, rt.dateStr, rT); }
         mergedItems[k] = remoteStrVal; mergedTimestamps[k] = rT;
@@ -325,15 +358,15 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       continue;
     }
     if (k.startsWith('lrn_')) {
-      const ll = parseSafe(curLocalVal), rl = parseSafe(remoteStrVal);
+      const ll = lObjMeta || parseSafe(curLocalVal), rl = rObjMeta || parseSafe(remoteStrVal);
       applyRecency(k, curLocalVal, remoteStrVal, Math.max(localTs, ll?.updatedAt || 0), Math.max(remoteTs, rl?.updatedAt || 0));
       continue;
     }
     if (/^(note_|hlog_|ctc_|int_|hdef_)/.test(k)) { applyRecency(k, curLocalVal, remoteStrVal, localTs, remoteTs); continue; }
     if ((/^td_\d{4}-\d{2}-\d{2}$/.test(k) || /^tdw_\d{4}-W\d{2}$/.test(k)) && curLocalVal !== null && remoteStrVal !== null) {
-      const ld = parseSafe(curLocalVal), rd = parseSafe(remoteStrVal);
+      const ld = lObjMeta || parseSafe(curLocalVal), rd = rObjMeta || parseSafe(remoteStrVal);
       if (ld && rd) {
-        const mergedStr = JSON.stringify(mergeDayArrays(k, ld, rd, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap, remoteDelMap, delLrnMap));
+        const mergedStr = JSON.stringify(mergeDayArrays(k, ld, rd, localTs, remoteTs, localPayload, remotePayload, delTaskMap, taskLocMap, localDelMap, remoteDelMap, delLrnMap, getOccIdx));
         if (mergedStr !== curLocalVal) { storage.setItem(k, mergedStr, { silent: true }); localAppliedRemoteChanges = true; }
         if (mergedStr !== remoteStrVal) hasLocalNewerChanges = true;
         mergedItems[k] = mergedStr; mergedTimestamps[k] = Math.max(localTs, remoteTs, Date.now()); continue;
@@ -346,11 +379,40 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
     mergedTimestamps[KEYS.DELETED_LEARNING_IDS] = Date.now();
   }
   if (deduplicateTasksAndLearnings(mergedItems, mergedTimestamps, taskLocMap, delTaskMap, storage)) localAppliedRemoteChanges = true;
+
+  // Build entity indexes once in O(K) instead of scanning all mergedItems per day (O(D * K))
+  const parsedTskById = new Map(), tskByDate = new Map();
+  const parsedLrnById = new Map(), lrnByDate = new Map();
   for (const ek in mergedItems) {
-    if (!ek.startsWith('lrn_')) continue;
-    const lid = ek.slice(4), lObj = parseSafe(mergedItems[ek]);
-    const lTs = Math.max(lObj?.updatedAt || 0, lObj?.movedAt || 0, mergedTimestamps[ek] || 0);
-    if (!lObj?.id || delLrnMap[lid] || (mergedDeleted[ek] || 0) >= lTs) continue;
+    if (ek.startsWith('tsk_')) {
+      const tid = ek.slice(4); if (delTaskMap[tid]) continue;
+      const tObj = parseSafe(mergedItems[ek]);
+      if (!tObj) continue;
+      parsedTskById.set(tid, tObj);
+      if (tObj.dateStr) {
+        let list = tskByDate.get(tObj.dateStr);
+        if (!list) { list = []; tskByDate.set(tObj.dateStr, list); }
+        list.push(tObj);
+      }
+    } else if (ek.startsWith('lrn_')) {
+      const lid = ek.slice(4), lObj = parseSafe(mergedItems[ek]);
+      if (!lObj?.id || delLrnMap[lid]) continue;
+      const lTs = Math.max(lObj.updatedAt || 0, lObj.movedAt || 0, mergedTimestamps[ek] || 0);
+      const alive = !((mergedDeleted[ek] || 0) >= lTs);
+      parsedLrnById.set(lid, { lObj, lTs, ek, alive });
+      if (!alive) continue;
+      const ds = lObj.dateStr || lObj.currentDate;
+      if (ds && /^\d{4}-\d{2}-\d{2}$/.test(ds)) {
+        let list = lrnByDate.get(ds);
+        if (!list) { list = []; lrnByDate.set(ds, list); }
+        list.push(lObj);
+      }
+    }
+  }
+
+  for (const [, info] of parsedLrnById) {
+    if (!info.alive) continue;
+    const { lObj, lTs } = info;
     const ds = lObj.dateStr || lObj.currentDate;
     if (!ds || !/^\d{4}-\d{2}-\d{2}$/.test(ds)) continue;
     const mk = `td_${ds}`;
@@ -371,15 +433,13 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
     if (Array.isArray(dObj.tasks)) {
       const filtered = dObj.tasks.filter((t) => {
         if (!t?.id || delTaskMap[t.id]) { dirty = true; return false; }
-        const disc = parseSafe(mergedItems[`tsk_${t.id}`] || storage.getItem(`tsk_${t.id}`));
+        const disc = parsedTskById.get(t.id) ?? (mergedItems[`tsk_${t.id}`] === undefined ? parseSafe(storage.getItem(`tsk_${t.id}`)) : null);
         if (disc?.dateStr && disc.dateStr !== ds) { dirty = true; return false; }
         return true;
       });
-      for (const ek in mergedItems) {
-        if (!ek.startsWith('tsk_')) continue;
-        const tid = ek.slice(4); if (delTaskMap[tid]) continue;
-        const tObj = parseSafe(mergedItems[ek]);
-        if (tObj?.dateStr === ds && !filtered.some((x) => x.id === tid)) { filtered.push(tObj); dirty = true; }
+      const existingTaskIds = new Set(filtered.map((x) => x.id));
+      for (const tObj of (tskByDate.get(ds) || [])) {
+        if (!existingTaskIds.has(tObj.id)) { filtered.push(tObj); existingTaskIds.add(tObj.id); dirty = true; }
       }
       if (dirty) dObj.tasks = filtered;
     }
@@ -387,18 +447,13 @@ export function mergePayloads(localPayload, remotePayload, remoteUpdatedAt, stor
       if (!l?.id || delLrnMap[l.id]) { dirty = true; return false; }
       const lTs = Math.max(l.updatedAt || 0, l.movedAt || 0, mergedTimestamps[`lrn_${l.id}`] || 0);
       if ((mergedDeleted[`lrn_${l.id}`] || 0) >= lTs && lTs > 0) { dirty = true; return false; }
-      const disc = parseSafe(mergedItems[`lrn_${l.id}`]);
+      const disc = parsedLrnById.get(l.id)?.lObj;
       if (disc && (disc.dateStr || disc.currentDate) && disc.dateStr !== ds && disc.currentDate !== ds) { dirty = true; return false; }
       return true;
     });
-    for (const ek in mergedItems) {
-      if (!ek.startsWith('lrn_')) continue;
-      const lid = ek.slice(4), lObj = parseSafe(mergedItems[ek]);
-      const lTs = Math.max(lObj?.updatedAt || 0, lObj?.movedAt || 0, mergedTimestamps[ek] || 0);
-      if (!lObj?.id || delLrnMap[lid] || (mergedDeleted[ek] || 0) >= lTs) continue;
-      if ((lObj.dateStr || lObj.currentDate) === ds && !filteredLearnings.some((x) => x.id === lid)) {
-        filteredLearnings.push(lObj); dirty = true;
-      }
+    const existingLrnIds = new Set(filteredLearnings.map((x) => x.id));
+    for (const lObj of (lrnByDate.get(ds) || [])) {
+      if (!existingLrnIds.has(lObj.id)) { filteredLearnings.push(lObj); existingLrnIds.add(lObj.id); dirty = true; }
     }
     if (dirty) {
       dObj.learnings = filteredLearnings;
@@ -440,25 +495,32 @@ function applyIncomingPayload(remotePayload, remoteUpdatedAt, force = false) {
 async function pushToCloud() {
   if (!supabaseClient || isApplyingRemoteUpdate || isTabResuming) return;
   if (!hasPendingLocalEdits && lastAppliedRemoteUpdatedAt) return;
-  setSyncStatus('syncing', 'Syncing to cloud...', 'Merging and uploading updates to Supabase');
-  for (let attempt = 0; attempt < 3; attempt++) {
-    let remoteRow = null;
-    try { const { data } = await supabaseClient.from('app_sync').select('data, updated_at').eq('id', 'primary').maybeSingle(); remoteRow = data; } catch {}
-    const { mergedPayload, localAppliedRemoteChanges } = mergePayloads(collectSyncPayload(), remoteRow?.data || {}, remoteRow?.updated_at);
-    if (localAppliedRemoteChanges) emit('sync:applied', { skipActiveEditor: isUserEditing() });
-    mergedPayload._senderId = CLIENT_SESSION_ID;
-    const nowIso = new Date().toISOString();
-    const q = remoteRow?.updated_at
-      ? supabaseClient.from('app_sync').update({ data: mergedPayload, updated_at: nowIso }).eq('id', 'primary').eq('updated_at', remoteRow.updated_at).select('updated_at')
-      : supabaseClient.from('app_sync').insert({ id: 'primary', data: mergedPayload, updated_at: nowIso }).select('updated_at');
-    const { data: res, error } = await q;
-    if (error && remoteRow?.updated_at) return setSyncStatus('error', 'Sync Error', error.message);
-    if (error || !res?.length) { await new Promise((r) => setTimeout(r, 100 + Math.random() * 200)); continue; }
-    lastAppliedRemoteUpdatedAt = res[0]?.updated_at || nowIso; hasPendingLocalEdits = false;
-    setSyncStatus('connected', 'Live Sync Active', 'Connected & synced in real-time');
-    const lt = document.getElementById('syncLastTime'); if (lt) lt.textContent = new Date().toLocaleTimeString(); return;
+  if (isPushingToCloud) { queuedCloudPush = true; return; }
+  isPushingToCloud = true;
+  try {
+    setSyncStatus('syncing', 'Syncing to cloud...', 'Merging and uploading updates to Supabase');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      let remoteRow = null;
+      try { const { data } = await supabaseClient.from('app_sync').select('data, updated_at').eq('id', 'primary').maybeSingle(); remoteRow = data; } catch {}
+      const { mergedPayload, localAppliedRemoteChanges } = mergePayloads(collectSyncPayload(), remoteRow?.data || {}, remoteRow?.updated_at);
+      if (localAppliedRemoteChanges) emit('sync:applied', { skipActiveEditor: isUserEditing() });
+      mergedPayload._senderId = CLIENT_SESSION_ID;
+      const nowIso = new Date().toISOString();
+      const q = remoteRow?.updated_at
+        ? supabaseClient.from('app_sync').update({ data: mergedPayload, updated_at: nowIso }).eq('id', 'primary').eq('updated_at', remoteRow.updated_at).select('updated_at')
+        : supabaseClient.from('app_sync').insert({ id: 'primary', data: mergedPayload, updated_at: nowIso }).select('updated_at');
+      const { data: res, error } = await q;
+      if (error && remoteRow?.updated_at) return setSyncStatus('error', 'Sync Error', error.message);
+      if (error || !res?.length) { await new Promise((r) => setTimeout(r, 100 + Math.random() * 200)); continue; }
+      lastAppliedRemoteUpdatedAt = res[0]?.updated_at || nowIso; hasPendingLocalEdits = false;
+      setSyncStatus('connected', 'Live Sync Active', 'Connected & synced in real-time');
+      const lt = document.getElementById('syncLastTime'); if (lt) lt.textContent = new Date().toLocaleTimeString(); return;
+    }
+    setSyncStatus('syncing', 'Sync Retrying...', 'High concurrency detected, retrying...'); scheduleCloudPush(1500);
+  } finally {
+    isPushingToCloud = false;
+    if (queuedCloudPush) { queuedCloudPush = false; scheduleCloudPush(120); }
   }
-  setSyncStatus('syncing', 'Sync Retrying...', 'High concurrency detected, retrying...'); scheduleCloudPush(1500);
 }
 export function scheduleCloudPush(delay = 1000) {
   hasPendingLocalEdits = true;
