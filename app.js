@@ -10,7 +10,13 @@ export const KEYS = {
   DELETED_TASK_IDS: 'tp_deleted_task_ids', DELETED_LEARNING_IDS: 'tp_deleted_learning_ids', NORMALIZED_FLAG: 'tp_entity_normalized_v1',
   AUTH_USERS: 'tp_auth_users_v2', AUTH_SESSION: 'tp_auth_active_user_v2',
   KEY_TIMESTAMPS: 'tp_key_timestamps', KEY_DELETED: 'tp_key_deleted', LAST_SNAPSHOT_DATE: 'tp_last_snapshot_date',
-  CAL_EXPANDED: 'tp_calendar_expanded', MOBILE_TAB: 'tp_mobile_tab'
+  CAL_EXPANDED: 'tp_calendar_expanded', MOBILE_TAB: 'tp_mobile_tab',
+  IC_THOUGHTS: 'tp_ic_thoughts', IC_THOUGHT_HISTORY: 'tp_ic_thoughtHistory',
+  IC_PRACTICES: 'tp_ic_practices', IC_PRACTICE_HISTORY: 'tp_ic_practiceHistory',
+  IC_CHECKINS: 'tp_ic_checkins', IC_EVIDENCE: 'tp_ic_evidence',
+  IC_SET_QUALITIES: 'tp_ic_set_qualities', IC_SET_MINDMAPS: 'tp_ic_set_mindmaps',
+  IC_SET_CHAINS: 'tp_ic_set_chains', IC_SET_KEEPBOXES: 'tp_ic_set_keepboxes',
+  IC_SET_APP: 'tp_ic_set_app', IC_DELETED: 'tp_ic_deleted'
 };
 
 export const IDB_CONFIG = {
@@ -513,7 +519,7 @@ export function isSyncableKey(k) {
   if (!k || typeof k !== 'string' || k.startsWith('_')) return false;
   if (k.startsWith('tp_auth_') || k.startsWith('td_auth_') || k === KEYS.AUTH_USERS || k === KEYS.AUTH_SESSION) return false;
   if (k === KEYS.KEY_TIMESTAMPS || k === KEYS.KEY_DELETED) return false;
-  return k.startsWith('td_') || k.startsWith('tdw_') || k.startsWith('tp_contacts') || k.startsWith('tp_people_meta') ||
+  return k.startsWith('td_') || k.startsWith('tdw_') || k.startsWith('tp_ic_') || k.startsWith('tp_contacts') || k.startsWith('tp_people_meta') ||
     k.startsWith('tp_eisen_presets') || k.startsWith('tp_habits_list') || k === KEYS.DELETED_TASK_IDS ||
     k === KEYS.DELETED_LEARNING_IDS || k === KEYS.TASK_LOCATIONS || k === KEYS.NORMALIZED_FLAG || /^(tsk_|lrn_|ctc_|int_|hdef_|hlog_|note_)/.test(k);
 }
