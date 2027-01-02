@@ -10,7 +10,7 @@ export const KEYS = {
   DELETED_TASK_IDS: 'tp_deleted_task_ids', DELETED_LEARNING_IDS: 'tp_deleted_learning_ids', NORMALIZED_FLAG: 'tp_entity_normalized_v1',
   AUTH_USERS: 'tp_auth_users_v2', AUTH_SESSION: 'tp_auth_active_user_v2',
   KEY_TIMESTAMPS: 'tp_key_timestamps', KEY_DELETED: 'tp_key_deleted', LAST_SNAPSHOT_DATE: 'tp_last_snapshot_date',
-  CAL_EXPANDED: 'tp_calendar_expanded'
+  CAL_EXPANDED: 'tp_calendar_expanded', MOBILE_TAB: 'tp_mobile_tab'
 };
 
 export const IDB_CONFIG = {
@@ -129,7 +129,10 @@ export const state = {
   textCalendarMode: false,
   pendingSyncMutations: false,
   sessionStartMs: Date.now(),
-  undoRestoredLearnings: new Map()
+  undoRestoredLearnings: new Map(),
+  mobileTab: (() => { try { const t = localStorage.getItem('tp_mobile_tab'); return ['today', 'calendar', 'tasks', 'learnings', 'more'].includes(t) ? t : 'today'; } catch { return 'today'; } })(),
+  mobileSubview: '',
+  mobileWeekFocusDate: ''
 };
 
 export function on(topic, fn) {
@@ -396,6 +399,16 @@ function fallbackCopy(text, toastMsg) {
   ta.remove(); showToast(toastMsg);
 }
 on('ui:toast', showToast); on('ui:saving', showSavingPending); on('ui:saved', showSaved);
+
+export function openMobileActionSheet(title, bodyHtml, onReady = null) {
+  const ov = document.getElementById('mobileActionSheetOverlay'), tEl = document.getElementById('mobileActionSheetTitle'), bEl = document.getElementById('mobileActionSheetBody');
+  if (!ov || !bEl) return;
+  if (tEl) tEl.textContent = title || 'Actions';
+  bEl.innerHTML = bodyHtml || '';
+  ModalStack.open('mobileActionSheetOverlay', () => { bEl.innerHTML = ''; ModalStack.close('mobileActionSheetOverlay'); });
+  onReady?.(bEl, () => ModalStack.close('mobileActionSheetOverlay'));
+}
+export function closeMobileActionSheet() { ModalStack.close('mobileActionSheetOverlay'); }
 
 export const ModalStack = {
   stack: [],
@@ -2000,7 +2013,8 @@ export function renderTaskList(tasks) {
         let meta = (tbId && tbId !== 'unscheduled') ? `<span class="task-meta-pill task-tb-pill" title="Timeblock: ${escapeHtml(def2?.label || '')}">\u23f1 ${escapeHtml(def2 ? def2.shortLabel : `${tbId}-${Number(tbId) + 3}`)}</span>` : '';
         if (task.attachments?.length) meta += `<span class="task-meta-pill" title="Attachments">\ud83d\udcce ${task.attachments.length}</span>`;
         const item = el('div', { className: `task-item${task.status === 'done' ? ' done' : ''}${task.draft === true ? ' task-draft' : ''}${isSel ? ' selected' : ''}${isActive ? ' active-task' : ''}`, dataset: { id: task.id }, draggable: 'true' });
-        item.innerHTML = `<div class="task-row-main"><div class="task-select-box${isSel ? ' selected' : ''}" data-id="${task.id}"></div><div class="task-drag-handle" draggable="true" data-id="${task.id}" title="Drag to timeblock, calendar day, or Eisenhower Matrix">&#10070;</div><div class="task-checkbox ${task.status === 'done' ? 'checked' : ''}" data-id="${task.id}"></div><div class="task-text-wrap"><div class="task-text-view${hasText ? '' : ' empty'}" data-id="${task.id}">${hasText ? renderMarkdown(raw) : 'Click to add a task.'}</div><textarea class="task-text" rows="1" data-id="${task.id}">${escapeHtml(raw)}</textarea></div><div class="task-row-meta">${meta}</div><button type="button" class="task-delete-btn" data-delete-task="${task.id}" title="Delete task" aria-label="Delete task">&#10005;</button></div>`;
+        const metaHtml = meta ? `<div class="task-row-meta">${meta}</div>` : '';
+        item.innerHTML = `<div class="task-row-main"><div class="task-select-box${isSel ? ' selected' : ''}" data-id="${task.id}"></div><div class="task-drag-handle" draggable="true" data-id="${task.id}" title="Drag to timeblock, calendar day, or Eisenhower Matrix">&#10070;</div><div class="task-checkbox ${task.status === 'done' ? 'checked' : ''}" data-id="${task.id}"></div><div class="task-text-wrap"><div class="task-text-view${hasText ? '' : ' empty'}" data-id="${task.id}">${hasText ? renderMarkdown(raw) : 'Click to add a task.'}</div><textarea class="task-text" rows="1" data-id="${task.id}">${escapeHtml(raw)}</textarea></div>${metaHtml}<button type="button" class="task-more-btn" data-mobile-task-menu="${task.id}" aria-label="Task actions" title="Task actions">&#8942;</button><button type="button" class="task-delete-btn" data-delete-task="${task.id}" title="Delete task" aria-label="Delete task">&#10005;</button></div>`;
         body.appendChild(item);
         const ta = item.querySelector('.task-text'); if (ta) { ta.placeholder = TASK_PLACEHOLDER; autoResizeTextarea(ta); }
       });
@@ -2103,6 +2117,7 @@ function initTasks() {
         return;
       }
       const delBtn = e.target.closest('[data-delete-task]'); if (delBtn) { e.stopPropagation(); e.preventDefault(); return deleteTask(delBtn.dataset.deleteTask); }
+      const mobMenu = e.target.closest('[data-mobile-task-menu]'); if (mobMenu) { e.stopPropagation(); e.preventDefault(); return openTaskMobileMenu(mobMenu.dataset.mobileTaskMenu); }
       const addBlk = e.target.closest('[data-add-block]'); if (addBlk) { e.stopPropagation(); return addTaskInTimeblock(addBlk.dataset.addBlock); }
       const sb = e.target.closest('.task-select-box'); if (sb) { e.stopPropagation(); return toggleTaskSelection(sb.dataset.id); }
       const cb = e.target.closest('.task-checkbox'); if (cb) return toggleTaskStatus(cb.dataset.id);
@@ -2484,6 +2499,8 @@ export function renderHabits() {
   }
   const hl = document.getElementById('habitList'); if (hl) hl.innerHTML = html;
   renderHabitMiniCalendar();
+  renderMobileTodayIfActive();
+  renderMobileCalAgendaIfActive();
 }
 
 function addNewHabit() {
@@ -2664,6 +2681,9 @@ export function clearLearningSelections() {
   state.selectedLearningKeys.clear();
   document.querySelectorAll('.learning-tile.selected,.learning-select-box.selected').forEach((n) => n.classList.remove('selected'));
   renderLearningsToolbar();
+  renderMobileHeader();
+  renderMobileTodayIfActive();
+  renderMobileCalAgendaIfActive();
 }
 const formatLearningDur = (mins) => (!mins || isNaN(mins) || mins <= 0) ? '0 min' : ((m) => (Math.floor(m / 60) > 0 ? (m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 60)}h`) : `${m % 60} min`))(Math.round(mins));
 function computeSelectedDur(keys) {
@@ -3034,6 +3054,9 @@ export function renderLearningsSection() {
     rbt?.focus?.({ preventScroll: true });
   }
   renderLearningsToolbar();
+  renderMobileHeader();
+  renderMobileTodayIfActive();
+  renderMobileCalAgendaIfActive();
 }
 
 function closeDeckPickerMenu() { PopManager.hide(); activeDeckSwitchTarget = null; }
@@ -3617,6 +3640,8 @@ export function updateDetailPanel(data, ds) {
   renderTaskList(d.tasks);
   if (inN) inN.value = d.notes || ''; if (inT) inT.value = d.dayTitle || '';
   renderHabits();
+  renderMobileWeekStrip?.();
+  renderMobileHeader?.();
   emit('detail:updated', { mode: 'daily', dateStr: ds, data: d });
   requestAnimationFrame(() => { state.isUpdatingFromCode = false; });
 }
@@ -3625,13 +3650,16 @@ export function updateDetailPanelWeek(data, wid) {
   state.isUpdatingFromCode = true;
   const wk = computeWeeksForMonth(state.currentYear, state.currentMonth).find((w) => w.id === wid);
   let title = wid; const days = wk?.dates || [];
-  if (days.length) { const fp = days[0].split('-').map(Number), lp = days[days.length - 1].split('-').map(Number); title = `Week ${wk.weekNum || 1} \u00b7 ${new Date(fp[0], fp[1] - 1, fp[2]).toLocaleDateString('en-US', { month: 'long' })} ${fp[2]}\u2013${lp[2]}, ${fp[0]}`; }
+  if (days.length) { const fp = days[0].split('-').map(Number), lp = days.at(-1).split('-').map(Number); title = `Week ${wk.weekNum || 1} \u00b7 ${new Date(fp[0], fp[1] - 1, fp[2]).toLocaleDateString('en-US', { month: 'long' })} ${fp[2]}\u2013${lp[2]}, ${fp[0]}`; }
   const dd = document.getElementById('detailDate');
   if (dd) dd.innerHTML = `<span>${title}</span><span class="detail-mode-badge weekly">Weekly</span><button class="detail-close-btn" data-close="1" title="Backup &amp; Close">&#10005;</button>`;
   const d = data || { tasks: [], notes: '' }; state.currentDataCache = structuredClone(d); renderTaskList(d.tasks);
   const inN = document.getElementById('inputNotes'), inW = document.getElementById('inputNotesWeek'), inT = document.getElementById('inputDayTitle');
   if (inN) inN.value = d.notes || ''; if (inW) inW.value = d.notes || ''; if (inT) inT.value = '';
-  renderHabits(); emit('detail:updated', { mode: 'weekly', weekId: wid, data: d });
+  renderHabits();
+  renderMobileWeekStrip?.();
+  renderMobileHeader?.();
+  emit('detail:updated', { mode: 'weekly', weekId: wid, data: d });
   requestAnimationFrame(() => { state.isUpdatingFromCode = false; });
 }
 
@@ -3923,6 +3951,7 @@ export function renderCalendar(opts = {}) {
   grid.innerHTML = html;
   if (isMagnifierOn) syncMagnifierClone();
   renderWeekColumn(md); renderStats(md, ld); renderCornerCalendar(md, ld); renderHabitMiniCalendar();
+  renderMobileActiveViews();
 }
 
 export function updateSingleCell(ds, opts = {}) {
@@ -3950,7 +3979,8 @@ export function selectDate(ds) {
   }
   const nc = document.querySelector(`#calendarGrid [data-date="${ds}"]`); if (nc) nc.classList.add('selected'); else renderCalendar();
   document.querySelector(`#cornerCalGrid [data-date="${ds}"]`)?.classList.add('selected');
-  renderLearningsSection(); renderHabits(); emit('date:selected', { dateStr: ds });
+  state.mobileWeekFocusDate = ds;
+  renderLearningsSection(); renderHabits(); renderMobileActiveViews(); emit('date:selected', { dateStr: ds });
 }
 
 export function selectWeek(wid) {
@@ -3958,6 +3988,10 @@ export function selectWeek(wid) {
   flushDebounced(); state.currentDataCache = null; state.selectionMode = 'weekly'; document.body.classList.add('weekly-mode');
   const pd = state.selectedDateStr, pw = state.selectedWeekId;
   state.selectedWeekId = wid; state.selectedDateStr = null; state.activeTaskId = null; clearAllSelections();
+  const wk = computeWeeksForMonth(state.currentYear, state.currentMonth).find((w) => w.id === wid);
+  if (!state.mobileWeekFocusDate || (state.mobileWeekFocusDate !== '__week__' && !(wk?.dates || []).includes(state.mobileWeekFocusDate))) {
+    state.mobileWeekFocusDate = '__week__';
+  }
   updateDetailPanelWeek(getWeekData(wid) || { tasks: [], notes: '' }, wid);
   if (pd) {
     document.querySelector(`#calendarGrid [data-date="${pd}"]`)?.classList.remove('selected');
@@ -3969,7 +4003,7 @@ export function selectWeek(wid) {
   }
   document.querySelector(`#weekCells [data-week="${wid}"]`)?.classList.add('selected');
   document.querySelector(`#cornerWeekCol [data-week="${wid}"]`)?.classList.add('selected');
-  renderLearningsSection(); renderHabits(); emit('date:selected', { weekId: wid });
+  renderLearningsSection(); renderHabits(); renderMobileActiveViews(); emit('date:selected', { weekId: wid });
 }
 
 function navigateMonth(delta) {
@@ -4133,6 +4167,669 @@ function initCalendar() {
 }
 
 // ============================================================================
+// MOBILE SHELL, NAVIGATION & RESPONSIVE COMPANION VIEWS (<= 900px ONLY)
+// ============================================================================
+const MOBILE_TABS = ['today', 'calendar', 'tasks', 'learnings', 'more'];
+const isMobileViewport = () => Boolean(globalThis.matchMedia?.('(max-width: 900px)')?.matches);
+
+function addTaskForSpecificDate(ds, text) {
+  const clean = String(text || '').trim();
+  if (!clean || !ds) return false;
+  pushUndo('Quick add task');
+  const d = structuredClone(getData(ds) || { tasks: [], notes: '', dayTitle: '', holiday: false, attachments: [], learnings: [], habits: [] });
+  d.tasks ||= [];
+  const nt = { id: genUniqueId('t_'), text: clean, status: 'todo', attachments: [], votes: 0, updatedAt: Date.now() };
+  d.tasks.push(nt);
+  recordTaskLocation(nt.id, ds, nt.updatedAt);
+  saveData(ds, d);
+  if (state.selectionMode === 'daily' && state.selectedDateStr === ds) updateDetailPanel(d, ds);
+  renderCalendar();
+  emit('data:mutated', { source: 'tasks', dates: [ds] });
+  scheduleCloudPush(200);
+  showSaved();
+  return true;
+}
+
+function toggleTaskStatusForDate(ds, taskId, isWeekGoal = false) {
+  if (!taskId) return;
+  pushUndo('Toggle status');
+  const isCurrent = isWeekGoal ? (state.selectionMode === 'weekly' && state.selectedWeekId === ds)
+    : (state.selectionMode === 'daily' && state.selectedDateStr === ds);
+  const d = isCurrent ? getCurrentData() : structuredClone(isWeekGoal ? getWeekData(ds) : getData(ds));
+  const t = d?.tasks?.find((x) => x.id === taskId);
+  if (!t) return;
+  t.status = t.status === 'done' ? 'todo' : 'done';
+  t.updatedAt = Date.now();
+  if (isCurrent) { state.currentDataCache = structuredClone(d); saveCurrentData(d); renderTaskList(d.tasks); }
+  else if (isWeekGoal) { saveWeekData(ds, d); emit('week:update', { weekId: ds, pop: true }); }
+  else { saveData(ds, d); emit('cell:update', { dateStr: ds, pop: true }); renderCalendar(); }
+  emit('eisen:render');
+  renderMobileActiveViews();
+}
+
+export function openTaskMobileMenu(taskId, optDs = null, optIsWeek = false) {
+  const ds = optDs || (state.selectionMode === 'daily' ? state.selectedDateStr : state.selectedWeekId);
+  const isWk = optDs ? optIsWeek : state.selectionMode === 'weekly';
+  const isCur = isWk ? (state.selectionMode === 'weekly' && state.selectedWeekId === ds) : (state.selectionMode === 'daily' && state.selectedDateStr === ds);
+  const data = isCur ? getCurrentData() : (isWk ? getWeekData(ds) : getData(ds));
+  const tasks = data?.tasks || [], idx = tasks.findIndex((x) => x.id === taskId), t = tasks[idx];
+  if (!t) return;
+  const curTb = parseTaskTimeblock(t.text), title = firstLineOf(t.text) || '(untitled task)';
+  const tbButtons = TIMEBLOCK_DEFS.map((def) => `<button type="button" class="m-sheet-pill${curTb === def.id ? ' active' : ''}" data-m-tb="${def.id}">${escapeHtml(def.shortLabel)}</button>`).join('');
+  const deferHtml = !isWk && ds ? `<div class="m-sheet-sec-title">Reschedule / Defer</div><div class="m-sheet-grid">${[[-1, '-1d'], [1, '+1d'], [2, '+2d'], [7, '+1w'], [30, '+1m']].map(([d, l]) => `<button type="button" class="m-sheet-pill" data-m-defer="${d}">${l}</button>`).join('')}</div>` : '';
+  const bodyHtml = `<div class="m-sheet-preview">${escapeHtml(title)}</div>
+    <div class="m-sheet-row-btns">
+      <button type="button" class="m-sheet-btn primary" data-m-act="toggle">${t.status === 'done' ? '&#9675; Mark Pending' : '&#10003; Mark Complete'}</button>
+      <button type="button" class="m-sheet-btn" data-m-act="edit">&#9998; Edit Text</button>
+    </div>
+    <div class="m-sheet-sec-title">Priority / Votes</div>
+    <div class="m-sheet-votes-row">
+      <button type="button" class="m-sheet-btn" data-m-vote="-1">&#8722;</button>
+      <span class="m-sheet-vote-val" id="mSheetVoteVal">Votes: ${Number(t.votes) || 0}</span>
+      <button type="button" class="m-sheet-btn" data-m-vote="1">+</button>
+    </div>
+    <div class="m-sheet-sec-title">Time Block</div>
+    <div class="m-sheet-grid m-sheet-tb-grid">${tbButtons}</div>
+    ${deferHtml}
+    <div class="m-sheet-sec-title">Organize</div>
+    <div class="m-sheet-grid">
+      <button type="button" class="m-sheet-pill" data-m-act="up"${idx <= 0 ? ' disabled' : ''}>&#9650; Move Up</button>
+      <button type="button" class="m-sheet-pill" data-m-act="down"${idx >= tasks.length - 1 ? ' disabled' : ''}>&#9660; Move Down</button>
+      <button type="button" class="m-sheet-pill" data-m-act="select">${state.selectedTaskIds.has(taskId) ? '&#9745; Selected' : '&#9744; Select'}</button>
+      <button type="button" class="m-sheet-pill danger" data-m-act="delete">&#128465; Delete</button>
+    </div>`;
+
+  openMobileActionSheet('Task Options', bodyHtml, (bEl, closeFn) => {
+    const commit = (nextData) => {
+      nextData.updatedAt = Date.now();
+      if (isCur) { state.currentDataCache = structuredClone(nextData); saveCurrentData(nextData); renderTaskList(nextData.tasks); }
+      else if (isWk) { saveWeekData(ds, nextData); emit('week:update', { weekId: ds, pop: true }); }
+      else { saveData(ds, nextData); emit('cell:update', { dateStr: ds, pop: true }); renderCalendar(); }
+      emit('eisen:render'); renderMobileActiveViews();
+    };
+    bEl.addEventListener('click', (e) => {
+      const tb = e.target.closest('[data-m-tb]');
+      if (tb) {
+        pushUndo('Change timeblock');
+        const cloned = structuredClone(isCur ? getCurrentData() : (isWk ? getWeekData(ds) : getData(ds)));
+        const it = cloned?.tasks?.find((x) => x.id === taskId); if (!it) return;
+        it.text = applyTaskTimeblock(it.text, tb.dataset.mTb); it.updatedAt = Date.now();
+        commit(cloned); return closeFn();
+      }
+      const df = e.target.closest('[data-m-defer]');
+      if (df && ds && !isWk) {
+        const tgt = addDaysToDateStr(ds, parseInt(df.dataset.mDefer, 10) || 1);
+        pushUndo('Defer task');
+        if (moveTaskBetweenDates(taskId, ds, tgt)) { renderCalendar(); if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr); renderMobileActiveViews(); showToast(`Moved to ${getShortDate(tgt)}`); }
+        return closeFn();
+      }
+      const vt = e.target.closest('[data-m-vote]');
+      if (vt) {
+        const cloned = structuredClone(isCur ? getCurrentData() : (isWk ? getWeekData(ds) : getData(ds)));
+        const it = cloned?.tasks?.find((x) => x.id === taskId); if (!it) return;
+        it.votes = (Number(it.votes) || 0) + parseInt(vt.dataset.mVote, 10);
+        it.updatedAt = Date.now();
+        const vv = document.getElementById('mSheetVoteVal'); if (vv) vv.textContent = `Votes: ${it.votes}`;
+        commit(cloned); return;
+      }
+      const act = e.target.closest('[data-m-act]')?.dataset.mAct;
+      if (!act) return;
+      if (act === 'toggle') { closeFn(); return toggleTaskStatusForDate(ds, taskId, isWk); }
+      if (act === 'edit') {
+        closeFn();
+        if (!isCur && !isWk && ds) selectDate(ds);
+        setMobileTab('tasks', { scrollTop: false });
+        setTimeout(() => {
+          const item = document.querySelector(`#taskList .task-item[data-id="${taskId}"]`);
+          const wrap = item?.querySelector('.task-text-wrap'), ta = wrap?.querySelector('.task-text');
+          if (wrap && ta) { setActiveTask(taskId); wrap.classList.add('editing'); autoResizeTextarea(ta); ta.focus(); item.scrollIntoView?.({ block: 'center' }); }
+        }, 60);
+        return;
+      }
+      if (act === 'select') {
+        if (!isCur && !isWk && ds) selectDate(ds);
+        toggleTaskSelection(taskId); closeFn(); return;
+      }
+      if (act === 'up' || act === 'down') {
+        const cloned = structuredClone(isCur ? getCurrentData() : (isWk ? getWeekData(ds) : getData(ds)));
+        const i = cloned?.tasks?.findIndex((x) => x.id === taskId) ?? -1, j = act === 'up' ? i - 1 : i + 1;
+        if (i >= 0 && j >= 0 && j < cloned.tasks.length) { pushUndo('Reorder task'); [cloned.tasks[i], cloned.tasks[j]] = [cloned.tasks[j], cloned.tasks[i]]; commit(cloned); }
+        return closeFn();
+      }
+      if (act === 'delete') {
+        closeFn();
+        if (isCur) return deleteTask(taskId);
+        if (!isWk && ds) {
+          pushUndo('Delete task'); recordDeletedTaskId(taskId);
+          const cloned = structuredClone(getData(ds)); cloned.tasks = (cloned.tasks || []).filter((x) => x.id !== taskId);
+          saveData(ds, cloned); pruneEisenItemGlobal('task', taskId, null); scheduleCloudPush(50); renderCalendar(); renderMobileActiveViews();
+        }
+      }
+    });
+  });
+}
+
+function renderMobileHeader() {
+  const today = getTodayStr();
+  const hDate = document.getElementById('mHeaderDate');
+  if (hDate) {
+    if (state.selectionMode === 'weekly' && state.selectedWeekId) {
+      const wk = computeWeeksForMonth(state.currentYear, state.currentMonth).find((w) => w.id === state.selectedWeekId);
+      hDate.textContent = `Week ${wk?.weekNum || ''}`.trim();
+    } else if (state.selectedDateStr) {
+      const label = state.selectedDateStr === today ? `Today \u00b7 ${getShortDate(today)}` : getShortDate(state.selectedDateStr);
+      hDate.textContent = label;
+    } else {
+      hDate.textContent = `Today \u00b7 ${getShortDate(today)}`;
+    }
+  }
+  const activeDs = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : today;
+  const activeTasks = state.selectionMode === 'weekly' && state.selectedWeekId ? (getWeekData(state.selectedWeekId)?.tasks || []) : (getData(activeDs)?.tasks || []);
+  const tPending = activeTasks.filter((t) => t.status !== 'done').length;
+  const lPending = getLearningsDueForDate(activeDs).filter((l) => !l.completed && !l.cold).length;
+  const tdPending = getTaskStats(getData(today)).pending;
+  const tdLearn = getLearningsDueForDate(today).filter((l) => !l.completed && !l.cold).length;
+  const tdFus = getPjFollowUpsForDate(today).filter((f) => f.status !== 'done').length;
+  const totNotif = tdPending + tdLearn + tdFus;
+
+  const tBadge = document.getElementById('mNavTasksBadge');
+  if (tBadge) { tBadge.textContent = tPending > 99 ? '99+' : String(tPending); tBadge.hidden = tPending <= 0; }
+  const lBadge = document.getElementById('mNavLearningsBadge');
+  if (lBadge) { lBadge.textContent = lPending > 99 ? '99+' : String(lPending); lBadge.hidden = lPending <= 0; }
+  const nBadge = document.getElementById('mNotifBadge');
+  if (nBadge) { nBadge.textContent = totNotif > 99 ? '99+' : String(totNotif); nBadge.hidden = totNotif <= 0; }
+
+  const deskDot = document.getElementById('syncStatusDot'), mDot = document.getElementById('mSyncDot');
+  if (deskDot && mDot) mDot.className = `sync-status-dot m-sync-dot ${deskDot.classList.contains('disconnected') ? 'disconnected' : deskDot.classList.contains('syncing') ? 'syncing' : deskDot.classList.contains('error') ? 'error' : ''}`.trim();
+}
+
+function buildMobileTaskRowHtml(t, ds, isWeekGoal = false) {
+  const txt = firstLineOf(t.text) || '(untitled task)', tb = parseTaskTimeblock(t.text);
+  const tbLabel = tb !== 'unscheduled' ? (TIMEBLOCK_DEFS.find((d) => d.id === tb)?.shortLabel || `@${tb}`) : '';
+  return `<div class="m-item-row${t.status === 'done' ? ' is-done' : ''}" data-m-task-id="${escapeHtml(t.id)}" data-m-ds="${escapeHtml(ds)}"${isWeekGoal ? ' data-m-wk="1"' : ''}>
+    <button type="button" class="m-check-btn${t.status === 'done' ? ' checked' : ''}" data-m-toggle-task="${escapeHtml(t.id)}" aria-label="${t.status === 'done' ? 'Mark pending' : 'Mark complete'}"><span>&#10003;</span></button>
+    <button type="button" class="m-item-body" data-m-open-task="${escapeHtml(t.id)}">
+      <span class="m-item-title">${escapeHtml(txt)}</span>
+      <span class="m-item-sub">${tbLabel ? `<span class="m-mini-pill">&#9201; ${escapeHtml(tbLabel)}</span>` : ''}${t.votes ? `<span class="m-mini-pill">&#9650; ${t.votes}</span>` : ''}${t.attachments?.length ? `<span class="m-mini-pill">&#128206; ${t.attachments.length}</span>` : ''}</span>
+    </button>
+    <button type="button" class="m-more-btn" data-m-task-menu="${escapeHtml(t.id)}" aria-label="Task actions">&#8942;</button>
+  </div>`;
+}
+
+function renderMobileTodayView() {
+  const root = document.getElementById('mobileTodayView');
+  if (!root || !isMobileViewport() || state.mobileTab !== 'today') return;
+  const today = getTodayStr(), td = getData(today) || { tasks: [], dayTitle: '', notes: '' };
+  const tasks = sortTasksForDisplay(td.tasks || []), pendingT = tasks.filter((t) => t.status !== 'done'), doneT = tasks.filter((t) => t.status === 'done');
+  const dueL = getLearningsDueForDate(today).filter((l) => !l.completed && !l.cold);
+  const hs = loadHabits(), hComps = getHabitCompletions(today, hs), hDone = hs.filter((h) => hComps.includes(h.name)).length;
+  const fus = getPjFollowUpsForDate(today);
+  const dateLabel = new Date(`${today}T12:00:00`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+
+  root.innerHTML = `
+    <div class="m-today-hero">
+      <div class="m-hero-top">
+        <div>
+          <div class="m-hero-eyebrow">Today</div>
+          <h1 class="m-hero-date">${escapeHtml(dateLabel)}</h1>
+        </div>
+        <button type="button" class="m-hero-agenda-btn" data-m-today-act="agenda">&#128197; Overview</button>
+      </div>
+      ${td.dayTitle?.trim() ? `<div class="m-hero-focus">&#127919; ${escapeHtml(td.dayTitle.trim())}</div>` : ''}
+      <div class="m-stat-grid">
+        <button type="button" class="m-stat-card" data-m-goto="tasks"><span class="m-stat-val">${doneT.length}/${tasks.length}</span><span class="m-stat-lbl">Tasks Done</span></button>
+        <button type="button" class="m-stat-card" data-m-goto="learnings"><span class="m-stat-val">${dueL.length}</span><span class="m-stat-lbl">Learnings Due</span></button>
+        <button type="button" class="m-stat-card" data-m-today-act="habits"><span class="m-stat-val">${hDone}/${hs.length}</span><span class="m-stat-lbl">Habits</span></button>
+        <button type="button" class="m-stat-card" data-m-today-act="eisen"><span class="m-stat-val">&#129513;</span><span class="m-stat-lbl">Matrix</span></button>
+      </div>
+    </div>
+
+    <form class="m-quick-add-card" id="mTodayQuickTaskForm">
+      <input type="text" id="mTodayQuickTaskInput" class="m-quick-input" placeholder="Quick add a task for today (e.g. Call Alex @9)..." autocomplete="off">
+      <button type="submit" class="m-quick-submit">+ Task</button>
+    </form>
+
+    <div class="m-quick-chips">
+      <button type="button" class="m-action-pill primary" data-m-today-act="add-learning">+ Learning</button>
+      <button type="button" class="m-action-pill" data-m-today-act="eisen">&#129513; Eisenhower</button>
+      <button type="button" class="m-action-pill" data-m-today-act="pert">&#128208; PERT</button>
+      <button type="button" class="m-action-pill" data-m-today-act="wtb">&#128338; Week Blocks</button>
+    </div>
+
+    <section class="m-card">
+      <div class="m-card-head"><h2>&#9745; Today's Tasks (${pendingT.length} open)</h2><button type="button" class="m-link-btn" data-m-goto="tasks">All Tasks &rarr;</button></div>
+      ${tasks.length ? `<div class="m-item-list">${tasks.slice(0, 8).map((t) => buildMobileTaskRowHtml(t, today)).join('')}${tasks.length > 8 ? `<button type="button" class="m-more-rows-btn" data-m-goto="tasks">View all ${tasks.length} tasks in Tasks &rarr;</button>` : ''}</div>`
+        : '<div class="m-empty-inline">No tasks for today yet. Use Quick Add above to start!</div>'}
+    </section>
+
+    <section class="m-card">
+      <div class="m-card-head"><h2>&#129504; Learnings Due Today (${dueL.length})</h2><button type="button" class="m-link-btn" data-m-goto="learnings">Open Learnings &rarr;</button></div>
+      ${dueL.length ? `<div class="m-item-list">${dueL.slice(0, 5).map((l) => `<button type="button" class="m-item-row m-learning-row" data-m-open-learning="${escapeHtml(l.id)}" data-m-src="${escapeHtml(l._sourceDate || today)}"><span class="m-l-icon">${getTypeIcon(l.type)}</span><span class="m-item-body"><span class="m-item-title">${escapeHtml(l.title || 'Learning')}</span><span class="m-item-sub">${l.deck ? `<span class="m-mini-pill">&#128218; ${escapeHtml(l.deck)}</span>` : ''}${l.duration ? `<span class="m-mini-pill">&#9201; ${l.duration}m</span>` : ''}</span></span><span class="m-chevron">&#10095;</span></button>`).join('')}${dueL.length > 5 ? `<button type="button" class="m-more-rows-btn" data-m-goto="learnings">See all ${dueL.length} due learnings &rarr;</button>` : ''}</div>`
+        : '<div class="m-empty-inline">You are caught up on due learnings for today!</div>'}
+    </section>
+
+    <section class="m-card">
+      <div class="m-card-head"><h2>&#127919; Today's Habits (${hDone}/${hs.length})</h2><button type="button" class="m-link-btn" data-m-today-act="habits">Manage &rarr;</button></div>
+      ${hs.length ? `<div class="m-item-list">${hs.map((h) => { const checked = hComps.includes(h.name), st = getHabitStreak(h, today, hs); return `<div class="m-item-row${checked ? ' is-done' : ''}"><button type="button" class="m-check-btn${checked ? ' checked' : ''}" data-m-toggle-habit="${escapeHtml(h.name)}" aria-label="Toggle ${escapeHtml(h.name)}"><span>&#10003;</span></button><button type="button" class="m-item-body" data-m-today-act="habits"><span class="m-item-title">${escapeHtml(h.name)}</span><span class="m-item-sub"><span class="m-mini-pill">${escapeHtml(getHabitFrequencyLabel(h.frequency, h.intervalDays))}</span><span class="m-mini-pill">&#128293; ${st}d</span></span></button></div>`; }).join('')}</div>`
+        : '<div class="m-empty-inline">No habits defined yet.</div>'}
+    </section>
+
+    ${fus.length ? `<section class="m-card"><div class="m-card-head"><h2>&#9200; Follow-ups Today (${fus.length})</h2><button type="button" class="m-link-btn" data-m-today-act="people-center">CRM &rarr;</button></div><div class="m-item-list">${fus.slice(0, 4).map((f) => `<div class="m-item-row"><div class="m-item-body"><span class="m-item-title">${escapeHtml(f.name)}</span><span class="m-item-sub">${escapeHtml(f.action || 'Follow up')}</span></div></div>`).join('')}</div></section>` : ''}
+  `;
+}
+
+function renderMobileCalAgenda() {
+  const root = document.getElementById('mobileCalAgenda');
+  if (!root || !isMobileViewport() || state.mobileTab !== 'calendar') return;
+  const today = getTodayStr();
+  const weeks = computeWeeksForMonth(state.currentYear, state.currentMonth);
+  const weekPillsHtml = `<div class="m-cal-weeks-row" aria-label="Select Week">${weeks.map((w) => {
+    const fd = parseInt(w.dates[0].slice(8), 10), ld = parseInt(w.dates.at(-1).slice(8), 10);
+    const active = state.selectionMode === 'weekly' && state.selectedWeekId === w.id;
+    return `<button type="button" class="m-week-chip${active ? ' active' : ''}" data-m-select-week="${w.id}">W${w.weekNum} (${fd}-${ld})</button>`;
+  }).join('')}</div>`;
+
+  let targetDs = state.selectedDateStr || today;
+  let headerHtml = '', dayStripHtml = '';
+  if (state.selectionMode === 'weekly' && state.selectedWeekId) {
+    const wk = weeks.find((w) => w.id === state.selectedWeekId) || weeks[0];
+    const wDates = wk?.dates || [];
+    targetDs = (state.mobileWeekFocusDate && wDates.includes(state.mobileWeekFocusDate))
+      ? state.mobileWeekFocusDate
+      : (wDates.includes(today) ? today : (wDates[0] || today));
+    dayStripHtml = `<div class="m-cal-day-strip">${wDates.map((ds) => {
+      const dt = new Date(`${ds}T12:00:00`), st = getTaskStats(getData(ds));
+      return `<button type="button" class="m-cal-day-pill${ds === targetDs ? ' active' : ''}${ds === today ? ' is-today' : ''}" data-m-pick-cal-day="${ds}"><span>${dt.toLocaleDateString('en-US', { weekday: 'short' })}</span><strong>${dt.getDate()}</strong>${st.total ? `<small>${st.done}/${st.total}</small>` : ''}</button>`;
+    }).join('')}</div>`;
+    headerHtml = `<div class="m-agenda-head"><div><div class="m-agenda-eyebrow">Weekly Mode &middot; Week ${wk?.weekNum || 1}</div><h2 class="m-agenda-title">${escapeHtml(getFormattedDate(targetDs))}</h2></div><div class="m-agenda-nav-btns"><button type="button" class="m-pill-btn" data-m-cal-act="wtb">&#128338; Blocks</button><button type="button" class="m-pill-btn primary" data-m-cal-act="open-tasks">Open Tasks &rarr;</button></div></div>`;
+  } else {
+    const dPrev = addDaysToDateStr(targetDs, -1), dNext = addDaysToDateStr(targetDs, 1);
+    const td = getData(targetDs) || {};
+    headerHtml = `<div class="m-agenda-head"><div><div class="m-agenda-eyebrow">${targetDs === today ? 'Selected Date \u00b7 Today' : 'Selected Date'}${td.dayTitle?.trim() ? ` \u00b7 ${escapeHtml(td.dayTitle.trim())}` : ''}</div><h2 class="m-agenda-title">${escapeHtml(getFormattedDate(targetDs))}</h2></div><div class="m-agenda-nav-btns"><button type="button" class="m-step-btn" data-m-jump-date="${dPrev}" aria-label="Previous day">&#10094;</button><button type="button" class="m-step-btn" data-m-jump-date="${dNext}" aria-label="Next day">&#10095;</button></div></div>`;
+  }
+
+  const dData = getData(targetDs) || { tasks: [], notes: '', dayTitle: '' };
+  const allT = sortTasksForDisplay(dData.tasks || []), pendingT = allT.filter((t) => t.status !== 'done'), doneT = allT.filter((t) => t.status === 'done');
+  const dueL = getLearningsDueForDate(targetDs).filter((l) => !l.completed && !l.cold);
+  const hs = loadHabits(), hComps = getHabitCompletions(targetDs, hs), hDone = hs.filter((h) => hComps.includes(h.name)).length;
+  const fus = getPjFollowUpsForDate(targetDs), encs = getPjDayData(targetDs)?.encounters || [];
+  const pInfo = state.viewMode === 'panchanga' ? lazyApi?.getPanchangaForDate?.(targetDs) : null;
+
+  root.innerHTML = `${weekPillsHtml}
+    <div class="m-agenda-card">
+      ${headerHtml}
+      ${dayStripHtml}
+      <div class="m-quick-chips" style="margin-bottom:10px;">
+        <button type="button" class="m-action-pill primary" data-m-cal-act="open-tasks" data-ds="${targetDs}">&#9745; Open Tasks</button>
+        <button type="button" class="m-action-pill" data-m-cal-act="eisen" data-ds="${targetDs}">&#129513; Matrix</button>
+        ${state.viewMode === 'panchanga' ? `<button type="button" class="m-action-pill" data-m-cal-act="panchanga" data-ds="${targetDs}">&#128334; Panchanga</button>` : ''}
+        ${state.viewMode === 'people-text' ? `<button type="button" class="m-action-pill" data-m-cal-act="log-person" data-ds="${targetDs}">+ Log Person</button>` : ''}
+      </div>
+      ${pInfo ? `<div class="m-pan-strip"><span><strong>${escapeHtml(pInfo.tithi.name)}</strong> &middot; ${escapeHtml(pInfo.nakshatra.name)}</span><span>&#128308; ${escapeHtml(pInfo.rahuKalam.short)}</span></div>` : ''}
+      <form class="m-quick-add-card" id="mCalQuickTaskForm" data-ds="${targetDs}">
+        <input type="text" id="mCalQuickTaskInput" class="m-quick-input" placeholder="Add task to ${escapeHtml(getShortDate(targetDs))}..." autocomplete="off">
+        <button type="submit" class="m-quick-submit">+ Add</button>
+      </form>
+      <div class="m-agenda-sec-title">Pending Tasks (${pendingT.length})</div>
+      ${pendingT.length ? `<div class="m-item-list">${pendingT.map((t) => buildMobileTaskRowHtml(t, targetDs)).join('')}</div>` : '<div class="m-empty-inline">No pending tasks for this date.</div>'}
+      ${doneT.length ? `<details class="m-done-details"><summary>Completed Tasks (${doneT.length})</summary><div class="m-item-list">${doneT.map((t) => buildMobileTaskRowHtml(t, targetDs)).join('')}</div></details>` : ''}
+      <div class="m-agenda-sec-title">Learnings (${dueL.length})</div>
+      ${dueL.length ? `<div class="m-item-list">${dueL.map((l) => `<button type="button" class="m-item-row" data-m-open-learning="${escapeHtml(l.id)}" data-m-src="${escapeHtml(l._sourceDate || targetDs)}"><span class="m-l-icon">${getTypeIcon(l.type)}</span><span class="m-item-body"><span class="m-item-title">${escapeHtml(l.title || 'Learning')}</span></span><span class="m-chevron">&#10095;</span></button>`).join('')}</div>` : '<div class="m-empty-inline">No learnings due on this date.</div>'}
+      <div class="m-agenda-sec-title">Habits (${hDone}/${hs.length})</div>
+      ${hs.length ? `<div class="m-habit-pills">${hs.map((h) => { const c = hComps.includes(h.name); return `<button type="button" class="m-habit-pill${c ? ' checked' : ''}" data-m-cal-habit="${escapeHtml(h.name)}" data-ds="${targetDs}">${c ? '&#10003;' : '&#9675;'} ${escapeHtml(h.name)}</button>`; }).join('')}</div>` : '<div class="m-empty-inline">No habits tracked.</div>'}
+      ${(fus.length || encs.length) ? `<div class="m-agenda-sec-title">People (${encs.length} met &middot; ${fus.length} follow-up)</div><div class="m-item-list">${encs.map((en) => `<div class="m-item-row"><div class="m-item-body"><span class="m-item-title">&#128100; ${escapeHtml(en.name || 'Contact')}</span>${en.summary ? `<span class="m-item-sub">${escapeHtml(en.summary)}</span>` : ''}</div></div>`).join('')}${fus.map((f) => `<div class="m-item-row"><div class="m-item-body"><span class="m-item-title">&#9200; ${escapeHtml(f.name)}</span><span class="m-item-sub">${escapeHtml(f.action || 'Follow-up')}</span></div></div>`).join('')}</div>` : ''}
+      ${dData.notes?.trim() ? `<div class="m-agenda-sec-title">Notes</div><div class="m-notes-preview">${escapeHtml(dData.notes)}</div>` : ''}
+    </div>`;
+}
+
+function renderMobileWeekStrip() {
+  const host = document.getElementById('mobileWeekStrip'), detail = document.getElementById('detailPanel');
+  if (!host || !detail) return;
+  if (!isMobileViewport() || state.selectionMode !== 'weekly' || !state.selectedWeekId) {
+    host.innerHTML = ''; delete detail.dataset.mobileWkFocus; return;
+  }
+  const ws = computeWeeksForMonth(state.currentYear, state.currentMonth), idx = ws.findIndex((w) => w.id === state.selectedWeekId);
+  const wk = ws[idx] || ws[0]; if (!wk) return;
+  const focus = state.mobileWeekFocusDate || '__week__';
+  detail.dataset.mobileWkFocus = focus;
+  const today = getTodayStr();
+  const prevWk = idx > 0 ? ws[idx - 1].id : null, nextWk = idx < ws.length - 1 ? ws[idx + 1].id : null;
+  const chipsHtml = `<button type="button" class="m-wk-day-pill${focus === '__week__' ? ' active' : ''}" data-m-wk-focus="__week__"><span>Goals</span><strong>W${wk.weekNum}</strong></button>` +
+    wk.dates.map((ds) => {
+      const dt = new Date(`${ds}T12:00:00`), st = getTaskStats(getData(ds));
+      return `<button type="button" class="m-wk-day-pill${focus === ds ? ' active' : ''}${ds === today ? ' is-today' : ''}" data-m-wk-focus="${ds}"><span>${dt.toLocaleDateString('en-US', { weekday: 'short' })}</span><strong>${dt.getDate()}</strong>${st.total ? `<small>${st.done}/${st.total}</small>` : ''}</button>`;
+    }).join('');
+
+  let dayBodyHtml = '';
+  if (focus !== '__week__') {
+    const fd = getData(focus) || { tasks: [] }, tasks = sortTasksForDisplay(fd.tasks || []);
+    dayBodyHtml = `<div class="m-wk-day-panel">
+      <div class="m-wk-day-head">
+        <div><strong>${escapeHtml(getFormattedDate(focus))}</strong>${fd.dayTitle?.trim() ? `<div class="m-wk-day-sub">${escapeHtml(fd.dayTitle.trim())}</div>` : ''}</div>
+        <button type="button" class="m-pill-btn primary" data-m-wk-open-day="${focus}">Full Day &rarr;</button>
+      </div>
+      <form class="m-quick-add-card" id="mWkDayQuickForm" data-ds="${focus}">
+        <input type="text" id="mWkDayQuickInput" class="m-quick-input" placeholder="Add task to ${escapeHtml(getShortDate(focus))}..." autocomplete="off">
+        <button type="submit" class="m-quick-submit">+ Add</button>
+      </form>
+      <div class="m-item-list">${tasks.length ? tasks.map((t) => buildMobileTaskRowHtml(t, focus)).join('') : '<div class="m-empty-inline">No tasks scheduled on this day yet.</div>'}</div>
+    </div>`;
+  }
+
+  host.innerHTML = `<div class="m-wk-topbar">
+    <div class="m-wk-nav">
+      <button type="button" class="m-step-btn" data-m-wk-step="prev"${!prevWk ? ' disabled' : ''} aria-label="Previous week">&#10094;</button>
+      <span class="m-wk-title">Week ${wk.weekNum}</span>
+      <button type="button" class="m-step-btn" data-m-wk-step="next"${!nextWk ? ' disabled' : ''} aria-label="Next week">&#10095;</button>
+    </div>
+    <div class="m-wk-actions">
+      <button type="button" class="m-pill-btn" data-m-wk-act="wtb">&#128338; Time Blocks</button>
+      <button type="button" class="m-pill-btn" data-m-wk-act="daily">Today</button>
+    </div>
+  </div>
+  <div class="m-wk-pills-scroll">${chipsHtml}</div>
+  ${dayBodyHtml}`;
+}
+
+function renderMobileMoreView() {
+  const root = document.getElementById('mobileMoreView');
+  if (!root || !isMobileViewport() || state.mobileTab !== 'more' || state.mobileSubview) return;
+  const theme = document.documentElement.getAttribute('data-theme') || 'light';
+  const targetDs = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : getTodayStr();
+  const tile = (act, icon, title, sub, cls = '') => `<button type="button" class="m-more-tile${cls ? ` ${cls}` : ''}" data-m-more="${act}"><span class="m-more-ico">${icon}</span><span class="m-more-txt"><strong>${title}</strong><small>${sub}</small></span></button>`;
+
+  root.innerHTML = `
+    <div class="m-more-group">
+      <h2 class="m-more-heading">Productivity Modules</h2>
+      <div class="m-more-grid">
+        ${tile('eisen', '&#129513;', 'Eisenhower Matrix', `Priority matrix for ${getShortDate(targetDs)}`)}
+        ${tile('wtb', '&#128338;', 'Week Time Blocks', '7-day time block planner')}
+        ${tile('pert', '&#128208;', 'PERT Network', 'Activity table & AoA graph')}
+        ${tile('habits', '&#127919;', 'Habits & Routines', 'Streaks, pathways & frequencies')}
+        ${tile('destinations', '&#129517;', 'Destination Time', 'Live ETA & destination clocks')}
+        ${tile('agenda', '&#128197;', "Today's Agenda", 'Complete daily cockpit')}
+      </div>
+    </div>
+    <div class="m-more-group">
+      <h2 class="m-more-heading">Calendar Modes &amp; Inner Circles</h2>
+      <div class="m-more-grid">
+        ${tile('mode-main', '&#128467;', 'Main Calendar', 'Tasks & learnings view', state.viewMode === 'main' ? 'active' : '')}
+        ${tile('mode-panchanga', '&#128334;', 'Vedic Panchanga', 'Tithi, Nakshatra & Muhurta', state.viewMode === 'panchanga' ? 'active' : '')}
+        ${tile('panchanga-modal', '&#9775;', 'Muhurta Dial', `24h Panchanga (${getShortDate(targetDs)})`)}
+        ${tile('mode-people', '&#128101;', 'People & Text', 'Daily encounters & text entries', state.viewMode === 'people-text' ? 'active' : '')}
+        ${tile('mode-ic', '&#11093;', 'Inner Circles', 'Mind Maps, Keep Boxes & Circles', state.viewMode === 'inner-circles' ? 'active' : '')}
+      </div>
+    </div>
+    <div class="m-more-group">
+      <h2 class="m-more-heading">People Directory &amp; CRM</h2>
+      <div class="m-more-grid">
+        ${tile('pj-dir', '&#128101;', 'People Directory', 'All contacts & timelines')}
+        ${tile('pj-center', '&#9829;', 'Relationship Center', 'Analytics, follow-ups & birthdays')}
+        ${tile('pj-search', '&#128269;', 'Search Journal', 'Search people, places & notes')}
+        ${tile('pj-contact', '+', 'Add Contact', 'Create new saved contact')}
+        ${tile('pj-encounter', '&#128221;', 'Log Interaction', 'Record meeting or note')}
+      </div>
+    </div>
+    <div class="m-more-group">
+      <h2 class="m-more-heading">Sync, Backup &amp; Appearance</h2>
+      <div class="m-more-grid">
+        ${tile('cloud-sync', '&#9729;', 'Cloud Sync', 'Supabase realtime sync')}
+        ${tile('time-machine', '&#9203;', 'Time Machine', 'Rolling 7-day snapshots')}
+        ${tile('export-json', '&#11015;', 'Export JSON', 'Tasks & entries backup')}
+        ${tile('export-full', '&#128230;', 'Full Archive', 'Export all synced records')}
+        ${tile('export-pdf', '&#128196;', 'Export PDF', 'Printable visual snapshot')}
+        ${tile('import-json', '&#11014;', 'Import JSON', 'Restore from backup file')}
+        ${tile('cycle-theme', '&#127912;', `Theme: ${theme.toUpperCase()}`, 'Tap to switch Light / Dark / OLED')}
+        ${tile('account', '&#128274;', 'Screen Lock', 'Device passcode settings')}
+      </div>
+    </div>`;
+}
+
+function renderMobileHabitSectionIfHidden() {
+  if (state.mobileTab === 'more' && state.mobileSubview === 'habits') renderHabits();
+}
+function renderMobileTodayIfActive() {
+  if (isMobileViewport() && state.mobileTab === 'today') renderMobileTodayView();
+}
+function renderMobileCalAgendaIfActive() {
+  if (isMobileViewport() && state.mobileTab === 'calendar') renderMobileCalAgenda();
+}
+function renderMobileActiveViews() {
+  renderMobileHeader();
+  if (!isMobileViewport()) return;
+  if (state.mobileTab === 'today') renderMobileTodayView();
+  else if (state.mobileTab === 'calendar') renderMobileCalAgenda();
+  else if (state.mobileTab === 'tasks') renderMobileWeekStrip();
+  else if (state.mobileTab === 'more' && !state.mobileSubview) renderMobileMoreView();
+  renderMobileHabitSectionIfHidden();
+}
+
+export function setMobileTab(tab, opts = {}) {
+  const next = MOBILE_TABS.includes(tab) ? tab : 'today';
+  if (state.viewMode === 'inner-circles' && opts.keepInnerCircles !== true) {
+    switchViewMode('main', { skipRender: false });
+  }
+  state.mobileTab = next;
+  state.mobileSubview = opts.subview || '';
+  try { localStorage.setItem(KEYS.MOBILE_TAB, next); } catch {}
+  document.body.dataset.mobileTab = next;
+  document.body.dataset.mobileSubview = state.mobileSubview || '';
+  document.querySelectorAll('#mobileBottomNav [data-mobile-tab]').forEach((b) => {
+    const active = b.dataset.mobileTab === next;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  const subBar = document.getElementById('mobileSubviewBar');
+  if (subBar) subBar.hidden = !(next === 'more' && state.mobileSubview);
+  renderMobileActiveViews();
+  if (opts.scrollTop !== false && isMobileViewport()) window.scrollTo?.({ top: 0, behavior: 'auto' });
+}
+
+function openMobileSubview(subview, title) {
+  setMobileTab('more', { subview });
+  const tEl = document.getElementById('mSubviewTitle');
+  if (tEl) tEl.textContent = title || 'Module';
+  if (subview === 'pert') { ensureLazy(); document.getElementById('pertSection')?.classList.remove('collapsed'); }
+  else if (subview === 'destinations') { document.getElementById('destinationTimeSection')?.classList.remove('collapsed'); }
+  else if (subview === 'habits') { document.getElementById('habitsCollapsibleSection')?.classList.remove('collapsed'); renderHabits(); }
+}
+
+function initMobileUI() {
+  setMobileTab(state.mobileTab || 'today', { scrollTop: false, keepInnerCircles: true });
+
+  document.getElementById('mobileBottomNav')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-mobile-tab]');
+    if (btn) setMobileTab(btn.dataset.mobileTab);
+  });
+
+  document.getElementById('mHeaderTodayBtn')?.addEventListener('click', () => { goToToday(); setMobileTab('today'); });
+  document.getElementById('mBtnTheme')?.addEventListener('click', () => document.getElementById('btnTheme')?.click());
+  document.getElementById('mBtnAgenda')?.addEventListener('click', () => ensureLazy().then((L) => L.openTodayAgendaModal()));
+  document.getElementById('mBtnSearch')?.addEventListener('click', () => {
+    if (state.viewMode === 'people-text') return ensureLazy().then((L) => L.openPjSearch());
+    setMobileTab('learnings');
+    setTimeout(() => document.getElementById('learningsSearchInput')?.focus(), 60);
+  });
+
+  const actBtn = document.getElementById('mBtnActionsMenu'), actPop = document.getElementById('mobileActionsPopover');
+  const setPopOpen = (open) => {
+    if (!actPop || !actBtn) return;
+    actPop.hidden = !open;
+    actBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+  actBtn?.addEventListener('click', (e) => { e.stopPropagation(); setPopOpen(actPop?.hidden !== false); });
+  actPop?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-m-close-pop]')) setPopOpen(false);
+    else if (e.target.closest('#mPopEisenBtn')) { setPopOpen(false); const ds = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : getTodayStr(); ensureLazy().then((L) => L.openEisenModal(ds)); }
+    else if (e.target.closest('#mPopWtbBtn')) { setPopOpen(false); ensureLazy().then((L) => L.openWeekTimeblocksModal(state.selectedWeekId)); }
+    else if (e.target.closest('#mPopTimeMachineBtn')) { setPopOpen(false); ensureLazy().then((L) => L.openTimeMachineModal()); }
+    else if (e.target.closest('#mPopExportFullBtn')) { setPopOpen(false); exportJSON(true); }
+  });
+  document.addEventListener('click', (e) => { if (actPop && !actPop.hidden && !e.target.closest('#mBtnActionsMenu,#mobileActionsPopover')) setPopOpen(false); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && actPop && !actPop.hidden) setPopOpen(false); });
+
+  document.getElementById('btnIcBackToPlanner')?.addEventListener('click', () => switchViewMode('main'));
+  document.getElementById('mBtnBackToMore')?.addEventListener('click', () => setMobileTab('more'));
+
+  document.getElementById('mobileActionSheetClose')?.addEventListener('click', () => ModalStack.close('mobileActionSheetOverlay'));
+  document.getElementById('mobileActionSheetOverlay')?.addEventListener('click', (e) => { if (e.target.id === 'mobileActionSheetOverlay') ModalStack.close('mobileActionSheetOverlay'); });
+
+  const filtBtn = document.getElementById('btnMobileLearningsFilters'), lSec = document.getElementById('learningsSection');
+  filtBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = lSec?.classList.toggle('is-filters-open');
+    filtBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+
+  // Today View delegation
+  const mToday = document.getElementById('mobileTodayView');
+  mToday?.addEventListener('submit', (e) => {
+    if (e.target.id === 'mTodayQuickTaskForm') {
+      e.preventDefault();
+      const inp = document.getElementById('mTodayQuickTaskInput'), val = inp?.value || '';
+      if (addTaskForSpecificDate(getTodayStr(), val) && inp) inp.value = '';
+    }
+  });
+  mToday?.addEventListener('click', (e) => {
+    const gt = e.target.closest('[data-m-goto]');
+    if (gt) { const t = gt.dataset.mGoto; if (t === 'tasks') selectDate(getTodayStr()); return setMobileTab(t); }
+    const act = e.target.closest('[data-m-today-act]')?.dataset.mTodayAct;
+    if (act === 'add-learning') return openLearningFormModal(false);
+    if (act === 'agenda') return ensureLazy().then((L) => L.openTodayAgendaModal());
+    if (act === 'eisen') return ensureLazy().then((L) => L.openEisenModal(getTodayStr()));
+    if (act === 'wtb') return ensureLazy().then((L) => L.openWeekTimeblocksModal());
+    if (act === 'pert') return openMobileSubview('pert', 'PERT Network');
+    if (act === 'habits') return openMobileSubview('habits', 'Habits & Routines');
+    if (act === 'people-center') return ensureLazy().then((L) => L.openPjCenter('followups'));
+    const togT = e.target.closest('[data-m-toggle-task]');
+    if (togT) return toggleTaskStatusForDate(togT.closest('[data-m-ds]')?.dataset.mDs || getTodayStr(), togT.dataset.mToggleTask);
+    const mn = e.target.closest('[data-m-task-menu]');
+    if (mn) return openTaskMobileMenu(mn.dataset.mTaskMenu, mn.closest('[data-m-ds]')?.dataset.mDs || getTodayStr());
+    const opT = e.target.closest('[data-m-open-task]');
+    if (opT) { const ds = opT.closest('[data-m-ds]')?.dataset.mDs || getTodayStr(); selectDate(ds); setMobileTab('tasks'); return; }
+    const opL = e.target.closest('[data-m-open-learning]');
+    if (opL) return openLearningModal(opL.dataset.mOpenLearning, opL.dataset.mSrc);
+    const togH = e.target.closest('[data-m-toggle-habit]');
+    if (togH) {
+      const today = getTodayStr(), hn = togH.dataset.mToggleHabit;
+      setHabitCompletion(today, hn, !togH.classList.contains('checked'));
+      renderHabits(); renderMobileTodayView(); showSaved();
+    }
+  });
+
+  // Below-Calendar Agenda delegation
+  const mCal = document.getElementById('mobileCalAgenda');
+  mCal?.addEventListener('submit', (e) => {
+    if (e.target.id === 'mCalQuickTaskForm') {
+      e.preventDefault();
+      const ds = e.target.dataset.ds || state.selectedDateStr || getTodayStr(), inp = document.getElementById('mCalQuickTaskInput');
+      if (addTaskForSpecificDate(ds, inp?.value || '') && inp) inp.value = '';
+    }
+  });
+  mCal?.addEventListener('click', (e) => {
+    const wkBtn = e.target.closest('[data-m-select-week]');
+    if (wkBtn) { selectWeek(wkBtn.dataset.mSelectWeek); return renderMobileCalAgenda(); }
+    const pdBtn = e.target.closest('[data-m-pick-cal-day]');
+    if (pdBtn) { state.mobileWeekFocusDate = pdBtn.dataset.mPickCalDay; return renderMobileCalAgenda(); }
+    const jBtn = e.target.closest('[data-m-jump-date]');
+    if (jBtn) { emit('calendar:select-date', { dateStr: jBtn.dataset.mJumpDate, animate: false }); return; }
+    const cAct = e.target.closest('[data-m-cal-act]');
+    if (cAct) {
+      const ds = cAct.dataset.ds || state.selectedDateStr || getTodayStr(), act = cAct.dataset.mCalAct;
+      if (act === 'open-tasks') { if (state.selectionMode === 'daily' && ds) selectDate(ds); return setMobileTab('tasks'); }
+      if (act === 'eisen') return ensureLazy().then((L) => L.openEisenModal(ds));
+      if (act === 'wtb') return ensureLazy().then((L) => L.openWeekTimeblocksModal(state.selectedWeekId));
+      if (act === 'panchanga') return ensureLazy().then((L) => L.openPanchangaModal(ds));
+      if (act === 'log-person') return ensureLazy().then((L) => L.openAddPjEncounter(ds));
+    }
+    const togT = e.target.closest('[data-m-toggle-task]');
+    if (togT) return toggleTaskStatusForDate(togT.closest('[data-m-ds]')?.dataset.mDs, togT.dataset.mToggleTask);
+    const mn = e.target.closest('[data-m-task-menu]');
+    if (mn) return openTaskMobileMenu(mn.dataset.mTaskMenu, mn.closest('[data-m-ds]')?.dataset.mDs);
+    const opT = e.target.closest('[data-m-open-task]');
+    if (opT) { const ds = opT.closest('[data-m-ds]')?.dataset.mDs; if (ds) selectDate(ds); return setMobileTab('tasks'); }
+    const opL = e.target.closest('[data-m-open-learning]');
+    if (opL) return openLearningModal(opL.dataset.mOpenLearning, opL.dataset.mSrc);
+    const hab = e.target.closest('[data-m-cal-habit]');
+    if (hab) {
+      const ds = hab.dataset.ds || getTodayStr(), hn = hab.dataset.mCalHabit;
+      setHabitCompletion(ds, hn, !hab.classList.contains('checked'));
+      renderHabits(); renderMobileCalAgenda(); showSaved();
+    }
+  });
+
+  // Weekly Day Selector strip delegation
+  const mWk = document.getElementById('mobileWeekStrip');
+  mWk?.addEventListener('submit', (e) => {
+    if (e.target.id === 'mWkDayQuickForm') {
+      e.preventDefault();
+      const ds = e.target.dataset.ds, inp = document.getElementById('mWkDayQuickInput');
+      if (ds && addTaskForSpecificDate(ds, inp?.value || '') && inp) { inp.value = ''; renderMobileWeekStrip(); }
+    }
+  });
+  mWk?.addEventListener('click', (e) => {
+    const fBtn = e.target.closest('[data-m-wk-focus]');
+    if (fBtn) { state.mobileWeekFocusDate = fBtn.dataset.mWkFocus; return renderMobileWeekStrip(); }
+    const stBtn = e.target.closest('[data-m-wk-step]');
+    if (stBtn) {
+      const ws = computeWeeksForMonth(state.currentYear, state.currentMonth), i = ws.findIndex((w) => w.id === state.selectedWeekId);
+      const tgt = stBtn.dataset.mWkStep === 'prev' ? ws[i - 1] : ws[i + 1];
+      if (tgt) selectWeek(tgt.id); return;
+    }
+    const act = e.target.closest('[data-m-wk-act]')?.dataset.mWkAct;
+    if (act === 'wtb') return ensureLazy().then((L) => L.openWeekTimeblocksModal(state.selectedWeekId));
+    if (act === 'daily') return goToToday();
+    const od = e.target.closest('[data-m-wk-open-day]');
+    if (od) return selectDate(od.dataset.mWkOpenDay);
+    const togT = e.target.closest('[data-m-toggle-task]');
+    if (togT) { toggleTaskStatusForDate(togT.closest('[data-m-ds]')?.dataset.mDs, togT.dataset.mToggleTask); return renderMobileWeekStrip(); }
+    const mn = e.target.closest('[data-m-task-menu]');
+    if (mn) return openTaskMobileMenu(mn.dataset.mTaskMenu, mn.closest('[data-m-ds]')?.dataset.mDs);
+    const opT = e.target.closest('[data-m-open-task]');
+    if (opT) { const ds = opT.closest('[data-m-ds]')?.dataset.mDs; if (ds) selectDate(ds); }
+  });
+
+  // More Hub delegation
+  document.getElementById('mobileMoreView')?.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-m-more]')?.dataset.mMore;
+    if (!act) return;
+    const ds = (state.selectionMode === 'daily' && state.selectedDateStr) ? state.selectedDateStr : getTodayStr();
+    if (act === 'eisen') return ensureLazy().then((L) => L.openEisenModal(ds));
+    if (act === 'wtb') return ensureLazy().then((L) => L.openWeekTimeblocksModal(state.selectedWeekId));
+    if (act === 'pert') return openMobileSubview('pert', 'PERT Network');
+    if (act === 'habits') return openMobileSubview('habits', 'Habits & Routines');
+    if (act === 'destinations') return openMobileSubview('destinations', 'Destination Time');
+    if (act === 'agenda') return ensureLazy().then((L) => L.openTodayAgendaModal());
+    if (act === 'mode-main') { switchViewMode('main'); return setMobileTab('calendar'); }
+    if (act === 'mode-panchanga') { switchViewMode('panchanga'); return setMobileTab('calendar'); }
+    if (act === 'panchanga-modal') return ensureLazy().then((L) => L.openPanchangaModal(ds));
+    if (act === 'mode-people') { switchViewMode('people-text'); return setMobileTab('calendar'); }
+    if (act === 'mode-ic') return switchViewMode('inner-circles');
+    if (act === 'pj-dir') return ensureLazy().then((L) => L.openPjDirectory());
+    if (act === 'pj-center') return ensureLazy().then((L) => L.openPjCenter('dashboard'));
+    if (act === 'pj-search') return ensureLazy().then((L) => L.openPjSearch());
+    if (act === 'pj-contact') return ensureLazy().then((L) => L.openAddPjContact());
+    if (act === 'pj-encounter') return ensureLazy().then((L) => L.openAddPjEncounter(ds));
+    if (act === 'cloud-sync') return ensureLazy().then((L) => L.openCloudSyncModal());
+    if (act === 'time-machine') return ensureLazy().then((L) => L.openTimeMachineModal());
+    if (act === 'export-json') return exportJSON(false);
+    if (act === 'export-full') return exportJSON(true);
+    if (act === 'export-pdf') return ensureLazy().then((L) => L.exportPDF());
+    if (act === 'import-json') return document.getElementById('importFileInput')?.click();
+    if (act === 'cycle-theme') { document.getElementById('btnTheme')?.click(); return renderMobileMoreView(); }
+    if (act === 'account') return document.getElementById('btnAuthLogout')?.click();
+  });
+
+  globalThis.matchMedia?.('(max-width: 900px)')?.addEventListener('change', (ev) => {
+    if (ev.matches) renderMobileActiveViews();
+  });
+  ['idb:ready', 'sync:applied', 'undo:restored', 'data:mutated', 'habits:changed', 'date:selected', 'detail:updated'].forEach((ev) => {
+    on(ev, () => renderMobileActiveViews());
+  });
+}
+
+// ============================================================================
 // THEME, VIEW MODE SWITCHER, SHORTCUTS & BOOTSTRAP
 // ============================================================================
 const THEME_ICONS = {
@@ -4146,13 +4843,16 @@ function applyTheme(theme) {
   const t = THEMES.includes(theme) ? theme : 'light';
   document.documentElement.setAttribute('data-theme', t);
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', t === 'light' ? 'light dark' : 'dark');
-  const icon = document.getElementById('themeIcon'), icIcon = document.getElementById('icThemeIcon'), btn = document.getElementById('btnTheme'), cBtn = document.getElementById('btnCornerTheme'), icBtn = document.getElementById('btnIcTheme');
+  const icon = document.getElementById('themeIcon'), icIcon = document.getElementById('icThemeIcon'), mIcon = document.getElementById('mThemeIcon'), btn = document.getElementById('btnTheme'), cBtn = document.getElementById('btnCornerTheme'), icBtn = document.getElementById('btnIcTheme'), mBtn = document.getElementById('mBtnTheme');
   if (icon) icon.innerHTML = THEME_ICONS[t];
   if (icIcon) icIcon.innerHTML = THEME_ICONS[t];
+  if (mIcon) mIcon.innerHTML = THEME_ICONS[t];
   if (btn) btn.title = THEME_TITLES[t];
   if (cBtn) cBtn.title = THEME_TITLES[t];
   if (icBtn) icBtn.title = THEME_TITLES[t];
+  if (mBtn) mBtn.title = THEME_TITLES[t];
   lazyApi?.syncInnerCirclesTheme?.(t);
+  if (isMobileViewport() && state.mobileTab === 'more' && !state.mobileSubview) renderMobileMoreView();
 }
 
 async function switchViewMode(mode, { skipRender = false } = {}) {
@@ -4192,6 +4892,7 @@ async function switchViewMode(mode, { skipRender = false } = {}) {
   if (state.selectionMode !== 'daily') selectDate(state.selectedDateStr || getTodayStr());
   else if (state.selectedDateStr) updateDetailPanel(getData(state.selectedDateStr), state.selectedDateStr);
   renderCalendar();
+  renderMobileActiveViews();
 }
 
 function bindGlobalEvents() {
@@ -4276,7 +4977,7 @@ async function boot() {
   deduplicateAllStorage();
   migrateToNormalizedEntities();
 
-  initTasks(); initLearnings(); initHabits(); initCalendar(); initDetailPanel();
+  initTasks(); initLearnings(); initHabits(); initCalendar(); initDetailPanel(); initMobileUI();
   isCalendarExpanded = appStorage.getItem(KEYS.CAL_EXPANDED) === '1';
   setCalendarExpanded(isCalendarExpanded, { persist: false, skipFocus: true, skipTransition: true });
   const today = getTodayStr(), [y, m] = today.split('-').map(Number);

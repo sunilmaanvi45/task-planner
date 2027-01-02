@@ -17,7 +17,53 @@
   <link rel="modulepreload" href="app.js">
 </head>
 <body>
+  <header class="mobile-top-header" id="mobileTopHeader" aria-label="Mobile Header">
+    <div class="m-header-brand">
+      <button type="button" class="m-header-identity" id="mHeaderTodayBtn" title="Jump to Today">
+        <span class="m-header-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="4" width="18" height="17" rx="3"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/><path d="M8 13l2.5 2.5L16 10"/></svg>
+        </span>
+        <span class="m-header-title-wrap">
+          <span class="m-header-title">Task Planner</span>
+          <span class="m-header-date" id="mHeaderDate">Today</span>
+        </span>
+      </button>
+      <span class="m-sync-badge" id="mSyncBadge" title="Cloud Sync Status"><span class="sync-status-dot m-sync-dot" id="mSyncDot"></span></span>
+    </div>
+    <div class="m-header-actions">
+      <button type="button" class="m-icon-btn" id="mBtnSearch" aria-label="Search" title="Search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
+      <button type="button" class="m-icon-btn m-notif-btn" id="mBtnAgenda" aria-label="Today's Agenda" title="Today's Agenda"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="m-notif-badge" id="mNotifBadge" hidden>0</span></button>
+      <button type="button" class="m-icon-btn" id="mBtnTheme" aria-label="Cycle theme" title="Cycle theme"><svg id="mThemeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
+      <button type="button" class="m-icon-btn" id="mBtnActionsMenu" aria-expanded="false" aria-controls="mobileActionsPopover" aria-label="Quick Actions" title="Quick Actions"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="19" r="1.6" fill="currentColor"/></svg></button>
+      <div id="mobileActionsPopover" class="mobile-actions-popover" hidden>
+        <div class="m-pop-group-label">Calendar Mode</div>
+        <div class="m-pop-modes">
+          <button type="button" class="m-pop-chip" data-switch-view="main" data-m-close-pop>Main</button>
+          <button type="button" class="m-pop-chip" data-switch-view="panchanga" data-m-close-pop>&#128334; Panchanga</button>
+          <button type="button" class="m-pop-chip" data-switch-view="people-text" data-m-close-pop>&#128101; People &amp; Text</button>
+          <button type="button" class="m-pop-chip" data-switch-view="inner-circles" data-m-close-pop>&#11093; Inner Circles</button>
+        </div>
+        <div class="m-pop-group-label">Tools &amp; Data</div>
+        <button type="button" class="m-pop-item" id="mPopEisenBtn">&#129513; Eisenhower Matrix</button>
+        <button type="button" class="m-pop-item" id="mPopWtbBtn">&#128197; Week Time Blocks</button>
+        <button type="button" class="m-pop-item" data-proxy-click="btnCloudSync" data-m-close-pop>&#9729;&#65039; Cloud Sync</button>
+        <button type="button" class="m-pop-item" id="mPopTimeMachineBtn">&#9203; Time Machine</button>
+        <button type="button" class="m-pop-item" data-proxy-click="btnAuthLogout" data-m-close-pop>&#128274; Screen Lock</button>
+        <button type="button" class="m-pop-item" data-proxy-click="btnExport" data-m-close-pop>&#11015;&#65039; Export JSON</button>
+        <button type="button" class="m-pop-item" id="mPopExportFullBtn">&#128230; Export Full Backup</button>
+        <button type="button" class="m-pop-item" data-proxy-click="btnExportPdf" data-m-close-pop>&#128196; Export PDF</button>
+        <button type="button" class="m-pop-item" data-proxy-click="btnImport" data-m-close-pop>&#11014;&#65039; Import JSON</button>
+      </div>
+    </div>
+  </header>
+
   <div class="app-container">
+    <section class="mobile-today-view" id="mobileTodayView" aria-label="Today Overview"></section>
+    <div class="mobile-subview-bar" id="mobileSubviewBar" hidden>
+      <button type="button" class="m-subview-back" id="mBtnBackToMore">&#8592; All Modules</button>
+      <span class="m-subview-title" id="mSubviewTitle">Module</span>
+    </div>
+    <section class="mobile-more-view" id="mobileMoreView" aria-label="All Modules and Tools"></section>
     <div class="pj-top-toolbar" id="pjTopToolbar">
       <div class="pj-top-toolbar-group">
         <button type="button" class="pj-top-btn primary" id="btnTopAddText"><span>+</span> Add Day Text</button>
@@ -132,12 +178,13 @@
             </div>
           </div>
         </div>
+        <section class="mobile-cal-agenda" id="mobileCalAgenda" aria-label="Selected Day Agenda"></section>
       </div>
 
       <div class="learnings-section ui-section" id="learningsSection">
         <div class="ui-section-header learnings-header" role="button" tabindex="0" aria-expanded="true">
-          <div class="ui-section-title learnings-title"><button class="ui-section-chevron" type="button">&#9662;</button><span>🧠 Learnings <span class="learnings-count" id="learningsCount"></span></span></div>
-          <div class="learnings-header-actions" data-no-collapse="1" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <div class="ui-section-title learnings-title"><button class="ui-section-chevron" type="button">&#9662;</button><span>🧠 Learnings <span class="learnings-count" id="learningsCount"></span></span><button type="button" class="mobile-learnings-filter-toggle" id="btnMobileLearningsFilters" data-no-collapse="1" aria-expanded="false" aria-controls="learningsHeaderActions">&#9776; Filters</button></div>
+          <div class="learnings-header-actions" id="learningsHeaderActions" data-no-collapse="1" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             <div class="learnings-search-wrap" id="learningsSearchWrap">
               <input type="text" class="learnings-search-input" id="learningsSearchInput" placeholder="&#128269; Search all learnings..." title="Search all learnings across all dates (title, content, url, deck)" autocomplete="off">
               <button type="button" class="learnings-search-clear" id="learningsSearchClear" title="Clear search" style="display:none;">&#10005;</button>
@@ -245,6 +292,7 @@
 
     <div class="detail-panel" id="detailPanel">
       <div class="detail-date" id="detailDate">—</div>
+      <div class="mobile-week-strip" id="mobileWeekStrip" aria-label="Weekly Day Selector"></div>
       <div class="day-title-row daily-only">
         <input type="text" class="day-title-input" id="inputDayTitle" placeholder="Day title (e.g., Deep Work)" maxlength="80">
       </div>
@@ -356,6 +404,7 @@
         <button type="button" class="view-toggle-btn active" data-switch-view="inner-circles">&#11093; Inner Circles</button>
       </div>
       <div class="ic-bridge-actions">
+        <button type="button" class="m-ic-back-btn" id="btnIcBackToPlanner" title="Back to Planner">&#8592; Planner</button>
         <button type="button" class="icon-btn" id="btnIcTheme" data-proxy-click="btnTheme" title="Cycle theme" aria-label="Cycle theme"><svg id="icThemeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></button>
       </div>
     </div>
@@ -776,6 +825,41 @@
     <div class="deck-picker-divider"></div>
     <button type="button" class="deck-picker-action-btn new-deck" id="btnDeckPickerNew">&#10133; New Deck...</button>
     <button type="button" class="deck-picker-action-btn remove-deck" id="btnDeckPickerRemove">&#10006; Remove from Deck</button>
+  </div>
+
+  <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Mobile Navigation">
+    <button type="button" class="mobile-nav-btn" data-mobile-tab="today" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      <span>Today</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-tab="calendar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+      <span>Calendar</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-tab="tasks">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>Tasks</span>
+      <span class="m-nav-badge" id="mNavTasksBadge" hidden>0</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-tab="learnings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+      <span>Learnings</span>
+      <span class="m-nav-badge" id="mNavLearningsBadge" hidden>0</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-mobile-tab="more">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <span>More</span>
+    </button>
+  </nav>
+
+  <div class="pj-overlay mobile-sheet-overlay" id="mobileActionSheetOverlay" role="dialog" aria-modal="true" aria-labelledby="mobileActionSheetTitle">
+    <div class="mobile-sheet-card" id="mobileActionSheetCard">
+      <div class="mobile-sheet-header">
+        <span class="mobile-sheet-title" id="mobileActionSheetTitle">Actions</span>
+        <button type="button" class="pj-modal-close" id="mobileActionSheetClose" aria-label="Close">&times;</button>
+      </div>
+      <div class="mobile-sheet-body" id="mobileActionSheetBody"></div>
+    </div>
   </div>
 
   <script>
